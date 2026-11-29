@@ -17,16 +17,13 @@ export async function hashPassword(password: string): Promise<string> {
 
 export async function verifyPassword(password: string, encoded: string): Promise<boolean> {
   const [algorithm, saltHex, keyHex] = encoded.split("$");
-  if (algorithm !== "scrypt" || !saltHex || !keyHex || !/^[a-f0-9]+$/i.test(saltHex + keyHex)) {
-    return false;
-  }
+  if (algorithm !== "scrypt" || !saltHex || !keyHex || !/^[a-f0-9]+$/i.test(saltHex + keyHex)) return false;
   try {
     const expected = Buffer.from(keyHex, "hex");
+    if (expected.length !== 64) return false;
     const actual = (await scrypt(password, Buffer.from(saltHex, "hex"), expected.length)) as Buffer;
-    return expected.length === actual.length && timingSafeEqual(expected, actual);
-  } catch {
-    return false;
-  }
+    return timingSafeEqual(expected, actual);
+  } catch { return false; }
 }
 
 export function hashSessionToken(token: string): string {
@@ -36,60 +33,40 @@ export function hashSessionToken(token: string): string {
 export async function createAdminSession(userId: string) {
   const token = randomBytes(32).toString("base64url");
   const expiresAt = new Date(Date.now() + ADMIN_SESSION_TTL_SECONDS * 1000);
-  await prisma.adminSession.create({
-    data: { userId, tokenHash: hashSessionToken(token), expiresAt },
-  });
+  await prisma.adminSession.create({ data: { userId, tokenHash: hashSessionToken(token), expiresAt } });
   return { token, expiresAt };
 }
 
 export async function getAdminSession(request: NextRequest) {
   const token = request.cookies.get(ADMIN_SESSION_COOKIE)?.value;
   if (!token || token.length > 128) return null;
-
   const session = await prisma.adminSession.findUnique({
     where: { tokenHash: hashSessionToken(token) },
-    select: {
-      id: true,
-      expiresAt: true,
-      revokedAt: true,
-      user: { select: { id: true, email: true, name: true, role: true, isActive: true } },
-    },
+    select: { id: true, expiresAt: true, revokedAt: true,
+      user: { select: { id: true, email: true, name: true, role: true, isActive: true } } },
   });
-
-  if (!session || session.revokedAt || session.expiresAt <= new Date() || !session.user.isActive) {
-    return null;
-  }
+  if (!session || session.revokedAt || session.expiresAt <= new Date() || !session.user.isActive) return null;
   return { id: session.id, user: session.user };
 }
 
 export async function requireAdminRole(request: NextRequest, roles: UserRole[]) {
   const session = await getAdminSession(request);
-  if (!session) {
-    return { session: null, response: NextResponse.json({ error: "Authentication required." }, { status: 401 }) };
-  }
-  if (!roles.includes(session.user.role)) {
-    return { session: null, response: NextResponse.json({ error: "Insufficient permissions." }, { status: 403 }) };
-  }
+  if (!session) return { session: null, response: NextResponse.json({ error: "Authentication required." }, { status: 401 }) };
+  if (!roles.includes(session.user.role)) return { session: null, response: NextResponse.json({ error: "Insufficient permissions." }, { status: 403 }) };
   return { session, response: null };
 }
 
 export function setAdminSessionCookie(response: NextResponse, token: string, expiresAt: Date) {
   response.cookies.set(ADMIN_SESSION_COOKIE, token, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "strict",
-    path: "/",
-    expires: expiresAt,
+    httpOnly: true, secure: process.env.NODE_ENV === "production",
+    sameSite: "strict", path: "/", expires: expiresAt,
   });
 }
 
 export function clearAdminSessionCookie(response: NextResponse) {
   response.cookies.set(ADMIN_SESSION_COOKIE, "", {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "strict",
-    path: "/",
-    expires: new Date(0),
+    httpOnly: true, secure: process.env.NODE_ENV === "production",
+    sameSite: "strict", path: "/", expires: new Date(0),
   });
 }
 
