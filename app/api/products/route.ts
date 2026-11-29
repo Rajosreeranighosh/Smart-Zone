@@ -1,8 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { categories, products } from "@/app/lib/products";
 
-export const dynamic = "force-static";
-
 export function GET(request: NextRequest) {
   const searchParams = request.nextUrl.searchParams;
   const query = searchParams.get("q")?.trim() ?? "";
