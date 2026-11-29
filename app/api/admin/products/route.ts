@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { ProductStatus, UserRole } from "@prisma/client";
 import { requireAdminRole } from "@/app/lib/admin-auth";
 import { prisma } from "@/app/lib/prisma";
+import { requireSameOrigin } from "@/app/lib/request-security";
 
 export const runtime = "nodejs";
 const CATALOG_ROLES = [UserRole.ADMIN, UserRole.CATALOG_MANAGER];
@@ -30,6 +31,8 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const originError = requireSameOrigin(request);
+  if (originError) return originError;
   const auth = await requireAdminRole(request, CATALOG_ROLES);
   if (auth.response) return auth.response;
 
