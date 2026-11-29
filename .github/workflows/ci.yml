@@ -8,8 +8,10 @@ permissions:
   contents: read
 jobs:
   validate:
-    name: Typecheck and production build
+    name: Typecheck, schema validation and production build
     runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: postgresql://ci:ci@localhost:5432/smart_zone?schema=public
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -19,6 +21,10 @@ jobs:
           node-version: 22
       - name: Install dependencies
         run: npm install
+      - name: Validate Prisma schema
+        run: npm run db:validate
+      - name: Generate Prisma client
+        run: npm run db:generate
       - name: Typecheck
         run: npm run typecheck
       - name: Lint
