@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { ProductStatus, UserRole } from "@prisma/client";
 import { requireAdminRole } from "@/app/lib/admin-auth";
 import { prisma } from "@/app/lib/prisma";
+import { requireSameOrigin } from "@/app/lib/request-security";
 
 export const runtime = "nodejs";
 const CATALOG_ROLES = [UserRole.ADMIN, UserRole.CATALOG_MANAGER];
@@ -9,6 +10,8 @@ const CATALOG_ROLES = [UserRole.ADMIN, UserRole.CATALOG_MANAGER];
 type RouteContext = { params: Promise<{ id: string }> };
 
 export async function PATCH(request: NextRequest, context: RouteContext) {
+  const originError = requireSameOrigin(request);
+  if (originError) return originError;
   const auth = await requireAdminRole(request, CATALOG_ROLES);
   if (auth.response) return auth.response;
 
