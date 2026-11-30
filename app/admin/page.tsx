@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 
 type AdminUser = { id: string; email: string; name: string; role: "ADMIN" | "CATALOG_MANAGER" | "CUSTOMER" };
@@ -131,7 +132,7 @@ export default function AdminPage() {
 
   if (!user) return (
     <main className="admin-shell admin-login-shell">
-      <a className="admin-brand" href="/">SMART <span>ZONE</span></a>
+      <Link className="admin-brand" href="/">SMART <span>ZONE</span></Link>
       <form className="admin-login-card" onSubmit={login}>
         <p className="admin-kicker">SECURE WORKSPACE</p>
         <h1>Admin sign in</h1>
@@ -140,7 +141,7 @@ export default function AdminPage() {
         <label>Email address<input type="email" autoComplete="username" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
         <label>Password<input type="password" autoComplete="current-password" required value={password} onChange={(event) => setPassword(event.target.value)} /></label>
         <button className="admin-primary" disabled={busy}>{busy ? "Signing in…" : "Sign in securely"} <span>→</span></button>
-        <a className="admin-back-link" href="/">← Back to storefront</a>
+        <Link className="admin-back-link" href="/">← Back to storefront</Link>
       </form>
       <p className="admin-footnote">Protected by server-side sessions and role-based access.</p>
     </main>
@@ -149,11 +150,11 @@ export default function AdminPage() {
   return (
     <main className="admin-shell">
       <header className="admin-topbar">
-        <a className="admin-brand" href="/">SMART <span>ZONE</span><small>ADMIN</small></a>
+        <Link className="admin-brand" href="/">SMART <span>ZONE</span><small>ADMIN</small></Link>
         <div className="admin-account"><div><strong>{user.name}</strong><small>{user.role.replace("_", " ")}</small></div><button onClick={logout} disabled={busy}>Sign out</button></div>
       </header>
       <div className="admin-content">
-        <div className="admin-welcome"><div><p className="admin-kicker">CONTROL CENTER</p><h1>Good to see you, {user.name.split(" ")[0]}.</h1><p className="admin-muted">Manage your catalogue and keep operations moving.</p></div><a href="/" className="admin-store-link">View storefront ↗</a></div>
+        <div className="admin-welcome"><div><p className="admin-kicker">CONTROL CENTER</p><h1>Good to see you, {user.name.split(" ")[0]}.</h1><p className="admin-muted">Manage your catalogue and keep operations moving.</p></div><Link href="/" className="admin-store-link">View storefront ↗</Link></div>
         {error && <p className="admin-error" role="alert">{error}</p>}
         {notice && <p className="admin-success" role="status">{notice}</p>}
         <div className="admin-stats">
