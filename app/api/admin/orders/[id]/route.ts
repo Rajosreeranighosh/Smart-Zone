@@ -98,6 +98,12 @@ export async function PATCH(request: NextRequest, context: Context) {
         return { kind: "payment-review" as const };
       }
 
+      const changed = await tx.order.updateMany({
+        where: { id, status: order.status },
+        data: { status: target },
+      });
+      if (changed.count !== 1) return { kind: "conflict" as const };
+
       let releasedItems = 0;
       if (target === OrderStatus.CANCELLED) {
         for (const item of order.items) {
@@ -110,12 +116,6 @@ export async function PATCH(request: NextRequest, context: Context) {
           releasedItems += 1;
         }
       }
-
-      const changed = await tx.order.updateMany({
-        where: { id, status: order.status },
-        data: { status: target },
-      });
-      if (changed.count !== 1) return { kind: "conflict" as const };
 
       await writeAuditLog(request, {
         actorId: auth.session!.user.id,
