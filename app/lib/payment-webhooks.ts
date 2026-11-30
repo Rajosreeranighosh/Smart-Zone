@@ -35,6 +35,15 @@ type VerifiedPayment = {
 async function applyVerifiedPayment(request: NextRequest, payment: VerifiedPayment) {
   try {
     const outcome = await prisma.$transaction(async (tx) => {
+      const priorEvent = await tx.paymentEvent.findUnique({
+        where: { provider_providerEventId: {
+          provider: payment.provider,
+          providerEventId: payment.providerEventId,
+        } },
+        select: { id: true },
+      });
+      if (priorEvent) return "duplicate" as const;
+
       const attempt = await tx.paymentAttempt.findUnique({
         where: { merchantReference: payment.merchantReference },
         include: { order: true },
