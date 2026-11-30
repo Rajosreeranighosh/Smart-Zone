@@ -9,6 +9,8 @@ const prismaMock = vi.hoisted(() => ({
   user: { findUnique: vi.fn() },
   loginRateLimit: { findUnique: vi.fn(), deleteMany: vi.fn() },
   $queryRaw: vi.fn(),
+  $transaction: vi.fn(),
+  auditLog: { create: vi.fn() },
 }));
 
 vi.mock("@/app/lib/prisma", () => ({ prisma: prismaMock }));
@@ -200,6 +202,7 @@ describe("admin login and logout route behavior", () => {
     prismaMock.loginRateLimit.findUnique.mockReset();
     prismaMock.loginRateLimit.deleteMany.mockReset();
     prismaMock.$queryRaw.mockReset();
+    prismaMock.auditLog.create.mockReset();
   });
 
   it("returns 429 and Retry-After before checking credentials when blocked", async () => {
@@ -232,6 +235,7 @@ describe("admin login and logout route behavior", () => {
     expect(await response.json()).toMatchObject({ error: "Email or password is incorrect." });
     expect(prismaMock.$queryRaw).toHaveBeenCalledOnce();
     expect(prismaMock.adminSession.create).not.toHaveBeenCalled();
+    expect(prismaMock.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ action: "auth.login_failed", entityType: "authentication" }) }));
   });
 
   it("creates a session and clears failed attempts after valid credentials", async () => {
@@ -252,10 +256,16 @@ describe("admin login and logout route behavior", () => {
     expect(response.headers.get("set-cookie")).toContain(ADMIN_SESSION_COOKIE);
     expect(prismaMock.loginRateLimit.deleteMany).toHaveBeenCalledOnce();
     expect(prismaMock.adminSession.create).toHaveBeenCalledOnce();
+    expect(prismaMock.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ action: "auth.login_succeeded", actorId: "user-1" }) }));
   });
 
   it("revokes the presented session on logout and clears the cookie", async () => {
     prismaMock.adminSession.updateMany.mockResolvedValue({ count: 1 });
+    const transactionSessionLookup = vi.fn().mockResolvedValue({ userId: "user-1", revokedAt: null });
+    prismaMock.$transaction.mockImplementation(async (callback) => callback({
+      adminSession: { findUnique: transactionSessionLookup, updateMany: prismaMock.adminSession.updateMany },
+      auditLog: prismaMock.auditLog,
+    }));
     const url = "https://shop.example/api/admin/auth/logout";
     const response = await logoutPost(new NextRequest(url, {
       method: "POST",
@@ -268,6 +278,7 @@ describe("admin login and logout route behavior", () => {
     });
     expect(response.headers.get("set-cookie")).toContain(ADMIN_SESSION_COOKIE);
     expect(response.headers.get("set-cookie")).toContain("1970");
+    expect(prismaMock.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ action: "auth.logout", actorId: "user-1" }) }));
   });
 
   it("rejects cross-origin login and logout mutations", async () => {
