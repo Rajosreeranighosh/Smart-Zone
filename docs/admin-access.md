@@ -46,6 +46,18 @@ Only ADMIN and CATALOG_MANAGER roles can access these endpoints:
 
 Supplier offers and supplier costs are deliberately excluded from API selections and responses. New products start as DRAFT; publishing is an explicit status change.
 
+## Supplier and sourcing endpoints
+
+ADMIN and CATALOG_MANAGER users can manage supplier records and private sourcing offers:
+
+- `GET /api/admin/suppliers` — lists up to 200 suppliers and offer counts; it does not return supplier unit costs.
+- `POST /api/admin/suppliers` — creates a supplier with a required name and optional contact email and HTTP(S) website.
+- `PATCH /api/admin/suppliers/:id` — updates supplier name, contact details, website, or active status. Suppliers are deactivated rather than deleted so historical sourcing references remain intact.
+- `GET /api/admin/supplier-offers` — lists up to 200 sourcing offers; optional `productId` and `supplierId` filters are supported. This endpoint includes supplier unit costs and is restricted to catalog staff.
+- `POST /api/admin/supplier-offers` — records a product/supplier SKU, unit cost in integer minor units, currency, and optional estimated lead time. Offers can only be attached to an existing product and active supplier. Duplicate supplier SKUs for one supplier return HTTP 409.
+
+Supplier creation, supplier updates, and sourcing-offer creation are written to the audit log in the same database transaction as the mutation. Audit metadata intentionally excludes unit cost values. These endpoints are private admin APIs; supplier and sourcing data are not exposed by public catalogue endpoints.
+
 ## Audit logging
 
 Product creation and updates now write server-side `AuditLog` records containing the acting user, action, product ID, changed field names, timestamp, and limited request context (trusted `X-Real-IP` and a truncated user-agent). Passwords, session tokens, supplier costs, and full request bodies are not recorded. Audit rows remain after an administrator is deleted; the actor reference becomes null. The migration is `20261130210000_add_audit_logs`.
