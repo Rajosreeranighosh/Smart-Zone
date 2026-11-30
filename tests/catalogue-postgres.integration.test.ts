@@ -246,6 +246,7 @@ describe.skipIf(!databaseAvailable)("PostgreSQL catalogue integration", () => {
         slug: `status-product-${suffix}`, name: "Status Workflow Product",
         description: "Status transition test.", category: "Test", status: "PUBLISHED",
         prices: { create: { currency: CurrencyCode.BDT, amount: 900n } },
+        inventory: { create: { quantityOnHand: 5, quantityHeld: 0 } },
       },
     });
     createdProductIds.push(product.id);
