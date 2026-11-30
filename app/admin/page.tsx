@@ -222,7 +222,7 @@ export default function AdminPage() {
         <div className="admin-account"><div><strong>{user.name}</strong><small>{user.role.replace("_", " ")}</small></div><button onClick={logout} disabled={busy}>Sign out</button></div>
       </header>
       <div className="admin-content">
-        <div className="admin-welcome"><div><p className="admin-kicker">CONTROL CENTER</p><h1>Good to see you, {user.name.split(" ")[0]}.</h1><p className="admin-muted">Manage your catalogue and keep operations moving.</p></div><Link href="/" className="admin-store-link">View storefront ↗</Link></div>
+        <div className="admin-welcome"><div><p className="admin-kicker">CONTROL CENTER</p><h1>Good to see you, {user.name.split(" ")[0]}.</h1><p className="admin-muted">Manage your catalogue and keep operations moving.</p></div><div className="admin-account"><Link href="/admin/orders" className="admin-store-link">Manage orders →</Link><Link href="/" className="admin-store-link">View storefront ↗</Link></div></div>
         {error && <p className="admin-error" role="alert">{error}</p>}
         {notice && <p className="admin-success" role="status">{notice}</p>}
         <div className="admin-stats">
