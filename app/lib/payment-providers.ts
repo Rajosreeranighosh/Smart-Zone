@@ -1,6 +1,5 @@
 import "server-only";
 
-import { newMerchantReference } from "@/app/lib/payment-reference";
 import type { CurrencyCode, PaymentProvider } from "@prisma/client";
 
 type CheckoutOrder = {
@@ -73,8 +72,8 @@ export async function createProviderSession(input: {
       currency: "BDT",
       tran_id: input.merchantReference,
       success_url: `${publicUrl.origin}/checkout/result?order=${encodeURIComponent(input.order.id)}`,
-      fail_url: `${input.requestOrigin}/checkout/result?order=${encodeURIComponent(input.order.id)}`,
-      cancel_url: `${input.requestOrigin}/checkout/result?order=${encodeURIComponent(input.order.id)}`,
+      fail_url: `${publicUrl.origin}/checkout/result?order=${encodeURIComponent(input.order.id)}`,
+      cancel_url: `${publicUrl.origin}/checkout/result?order=${encodeURIComponent(input.order.id)}`,
       ipn_url: ipnUrl,
       shipping_method: "NO",
       product_name: "Smart Zone order",
@@ -100,7 +99,11 @@ export async function createProviderSession(input: {
       || typeof data.sessionkey !== "string") {
       throw new Error("SSLCommerz did not return a valid hosted checkout session.");
     }
-    return { providerSessionId: data.sessionkey, redirectUrl: data.GatewayPageURL };
+    const gatewayUrl = new URL(data.GatewayPageURL);
+    if (gatewayUrl.protocol !== "https:" || !gatewayUrl.hostname.endsWith(".sslcommerz.com")) {
+      throw new Error("SSLCommerz returned an untrusted checkout URL.");
+    }
+    return { providerSessionId: data.sessionkey, redirectUrl: gatewayUrl.toString() };
   }
 
   if (input.order.currency !== "USD") throw new Error("Stripe only supports USD orders.");
@@ -139,5 +142,3 @@ export async function createProviderSession(input: {
   };
 }
 
-export function newMerchantReference(): string {
-}
