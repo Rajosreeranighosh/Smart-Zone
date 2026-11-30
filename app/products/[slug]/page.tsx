@@ -5,27 +5,37 @@ import { prisma } from "../../lib/prisma";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-export default async function ProductDetailPage({
-  params,
-}: {
-  params: Promise<{ slug: string }>;
-}) {
+export default async function ProductDetailPage({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
-  const product = await prisma.product.findFirst({
-    where: { slug, status: "PUBLISHED" },
-    select: {
-      slug: true, name: true, category: true, description: true,
-      prices: { orderBy: { currency: "asc" }, select: { currency: true, amount: true } },
-      images: { orderBy: { position: "asc" }, select: { id: true, url: true, altText: true } },
-    },
-  });
+  let product;
+  try {
+    product = await prisma.product.findFirst({
+      where: { slug, status: "PUBLISHED" },
+      select: {
+        slug: true, name: true, category: true, description: true,
+        prices: { orderBy: { currency: "asc" }, select: { currency: true, amount: true } },
+        images: { orderBy: { position: "asc" }, select: { id: true, url: true, altText: true } },
+      },
+    });
+  } catch {
+    return (
+      <main className="detail-page">
+        <header className="site-header detail-header"><Link className="brand" href="/">smart<span>zone</span><i>.</i></Link></header>
+        <section className="empty-state" role="alert">
+          <h1>Product temporarily unavailable</h1>
+          <p>We’re having trouble connecting to the catalogue. Please try again in a moment.</p>
+          <Link className="primary-button" href="/">Return to SMART ZONE <span>↗</span></Link>
+        </section>
+      </main>
+    );
+  }
   if (!product) notFound();
 
   const formatPrice = (currency: "BDT" | "USD") => {
     const price = product.prices.find((item) => item.currency === currency);
     if (!price) return "Price unavailable";
     return new Intl.NumberFormat(currency === "BDT" ? "en-BD" : "en-US", {
-      style: "currency", currency, minimumFractionDigits: 2,
+      style: "currency", currency, minimumFractionDigits: 2, maximumFractionDigits: 2,
     }).format(Number(price.amount) / 100);
   };
 
