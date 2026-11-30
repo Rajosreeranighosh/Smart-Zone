@@ -3,6 +3,7 @@ import { promisify } from "node:util";
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { UserRole } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/app/lib/prisma";
 
 const scrypt = promisify(scryptCallback);
@@ -30,10 +31,13 @@ export function hashSessionToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
 
-export async function createAdminSession(userId: string) {
+export async function createAdminSession(
+  userId: string,
+  writer: Pick<Prisma.TransactionClient, "adminSession"> = prisma,
+) {
   const token = randomBytes(32).toString("base64url");
   const expiresAt = new Date(Date.now() + ADMIN_SESSION_TTL_SECONDS * 1000);
-  await prisma.adminSession.create({ data: { userId, tokenHash: hashSessionToken(token), expiresAt } });
+  await writer.adminSession.create({ data: { userId, tokenHash: hashSessionToken(token), expiresAt } });
   return { token, expiresAt };
 }
 
