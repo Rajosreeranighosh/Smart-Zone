@@ -74,7 +74,7 @@ async function createPendingPayment(
       provider,
       status: PaymentAttemptStatus.PENDING,
       amountMinor: order.totalMinor,
-      currency: CurrencyCode.USD,
+      currency,
       merchantReference,
       idempotencyKey: "payment-attempt-" + suffix,
       providerSessionId: provider === PaymentProvider.STRIPE ? "pi_test_" + suffix : "ssl_test_" + suffix,
