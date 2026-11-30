@@ -1,6 +1,6 @@
 import "server-only";
 
-import { randomUUID } from "node:crypto";
+import { newMerchantReference } from "@/app/lib/payment-reference";
 import type { CurrencyCode, PaymentProvider } from "@prisma/client";
 
 type CheckoutOrder = {
@@ -46,9 +46,7 @@ export async function createProviderSession(input: {
   provider: PaymentProvider;
   order: CheckoutOrder;
   merchantReference: string;
-  attemptId: string;
   idempotencyKey: string;
-  requestOrigin: string;
 }): Promise<ProviderSession> {
   if (input.order.totalMinor <= 0n) throw new Error("Order total must be positive.");
 
@@ -57,6 +55,13 @@ export async function createProviderSession(input: {
     const storeId = requiredEnv("SSLCOMMERZ_STORE_ID");
     const storePassword = requiredEnv("SSLCOMMERZ_STORE_PASSWORD");
     const ipnUrl = requiredEnv("SSLCOMMERZ_IPN_URL");
+    const publicUrl = new URL(requiredEnv("SMART_ZONE_PUBLIC_URL"));
+    if (process.env.NODE_ENV === "production" && publicUrl.protocol !== "https:") {
+      throw new Error("SMART_ZONE_PUBLIC_URL must use HTTPS in production.");
+    }
+    if (new URL(ipnUrl).protocol !== "https:") {
+      throw new Error("SSLCOMMERZ_IPN_URL must use HTTPS.");
+    }
     const mode = process.env.SSLCOMMERZ_MODE === "live" ? "live" : "sandbox";
     const endpoint = mode === "live"
       ? "https://securepay.sslcommerz.com/gwprocess/v4/api.php"
@@ -67,7 +72,7 @@ export async function createProviderSession(input: {
       total_amount: majorUnits(input.order.totalMinor),
       currency: "BDT",
       tran_id: input.merchantReference,
-      success_url: `${input.requestOrigin}/checkout/result?order=${encodeURIComponent(input.order.id)}`,
+      success_url: `${publicUrl.origin}/checkout/result?order=${encodeURIComponent(input.order.id)}`,
       fail_url: `${input.requestOrigin}/checkout/result?order=${encodeURIComponent(input.order.id)}`,
       cancel_url: `${input.requestOrigin}/checkout/result?order=${encodeURIComponent(input.order.id)}`,
       ipn_url: ipnUrl,
@@ -135,5 +140,4 @@ export async function createProviderSession(input: {
 }
 
 export function newMerchantReference(): string {
-  return `SZ-${randomUUID().replaceAll("-", "")}`;
 }
