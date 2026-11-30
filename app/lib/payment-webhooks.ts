@@ -1,38 +1,11 @@
 import "server-only";
 
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHash } from "node:crypto";
+import { verifyStripeWebhookSignature } from "@/app/lib/payment-signature";
 import { CurrencyCode, PaymentAttemptStatus, PaymentProvider, PaymentStatus, Prisma } from "@prisma/client";
 import { NextRequest } from "next/server";
 import { prisma } from "@/app/lib/prisma";
 import { writeAuditLog } from "@/app/lib/audit-log";
-
-const MAX_CLOCK_SKEW_SECONDS = 300;
-
-function requiredEnv(name: string): string {
-  const value = process.env[name]?.trim();
-  if (!value) throw new Error("Payment webhook is not configured.");
-  return value;
-}
-
-export function verifyStripeWebhookSignature(
-  rawBody: string,
-  signatureHeader: string,
-  secret: string,
-  nowSeconds = Math.floor(Date.now() / 1000),
-): boolean {
-  const parts = signatureHeader.split(",").map((part) => part.trim().split("=", 2));
-  const timestamp = parts.find(([key]) => key === "t")?.[1];
-  const signatures = parts.filter(([key]) => key === "v1").map(([, value]) => value);
-  if (!timestamp || !/^\d+$/.test(timestamp) || signatures.length === 0) return false;
-  const timestampNumber = Number(timestamp);
-  if (!Number.isSafeInteger(timestampNumber) || Math.abs(nowSeconds - timestampNumber) > MAX_CLOCK_SKEW_SECONDS) return false;
-  const expected = createHmac("sha256", secret).update(timestamp + "." + rawBody, "utf8").digest();
-  return signatures.some((signature) => {
-    if (!/^[a-f0-9]{64}$/i.test(signature)) return false;
-    const received = Buffer.from(signature, "hex");
-    return received.length === expected.length && timingSafeEqual(received, expected);
-  });
-}
 
 function parseMinorAmount(value: unknown): bigint | null {
   if (typeof value !== "string" && typeof value !== "number") return null;
@@ -139,11 +112,10 @@ async function applyVerifiedPayment(request: NextRequest, payment: VerifiedPayme
 }
 
 export async function handleSslCommerzIpn(request: NextRequest) {
-  const form = await request.formData();
-  const value = (key: string) => {
-    const item = form.get(key);
-    return typeof item === "string" ? item : "";
-  };
+  const rawBody = await request.text();
+  if (rawBody.length > 64_000) return { status: 413, body: "Payload too large." };
+  const form = new URLSearchParams(rawBody);
+  const value = (key: string) => form.get(key) ?? "";
   const validationId = value("val_id");
   const merchantReference = value("tran_id");
   if (!validationId || validationId.length > 128 || !merchantReference || merchantReference.length > 128) {
@@ -193,7 +165,7 @@ export async function handleSslCommerzIpn(request: NextRequest) {
     return { status: 400, body: "Payment requires risk review." };
   }
 
-  const payloadSha256 = createHash("sha256").update(await request.clone().text()).digest("hex");
+  const payloadSha256 = createHash("sha256").update(rawBody).digest("hex");
   const outcome = await applyVerifiedPayment(request, {
     provider: PaymentProvider.SSLCOMMERZ,
     providerEventId: "ssl-" + validationId,
