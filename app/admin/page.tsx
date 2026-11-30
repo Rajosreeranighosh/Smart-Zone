@@ -73,7 +73,10 @@ export default function AdminPage() {
       });
       const body = await readJson(response);
       if (!response.ok) throw new Error(String(body.error ?? "Login failed."));
-      setUser(body.user as AdminUser); setPassword("");
+      const sessionResponse = await fetch("/api/admin/auth/me", { cache: "no-store" });
+      const sessionBody = await readJson(sessionResponse);
+      if (!sessionResponse.ok) throw new Error("Signed in, but the session could not be loaded.");
+      setUser(sessionBody.user as AdminUser); setPassword("");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Login failed.");
     } finally { setBusy(false); }
