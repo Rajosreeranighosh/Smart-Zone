@@ -16,7 +16,7 @@ export async function POST(request: NextRequest) {
   if (!origin || origin !== request.nextUrl.origin) return error("Invalid request origin.", 403);
 
   const idempotencyKey = request.headers.get("idempotency-key")?.trim() ?? "";
-  if (idempotencyKey.length < 8 || idempotencyKey.length > 128) {
+  if (idempotencyKey.length < 8 || idempotencyKey.length > 128 || !/^[A-Za-z0-9._:-]+$/.test(idempotencyKey)) {
     return error("A valid Idempotency-Key header is required.", 400);
   }
 
@@ -52,6 +52,14 @@ export async function POST(request: NextRequest) {
     if (attempt && (attempt.orderId !== order.id || attempt.provider !== provider
       || attempt.amountMinor !== order.totalMinor || attempt.currency !== order.currency)) {
       return error("This idempotency key was already used for a different payment.", 409);
+    }
+
+    if (!attempt) {
+      const activeAttempt = await prisma.paymentAttempt.findFirst({
+        where: { orderId: order.id, status: PaymentAttemptStatus.PENDING },
+        select: { idempotencyKey: true },
+      });
+      if (activeAttempt) return error("Another payment attempt is already active for this order.", 409);
     }
 
     if (attempt?.status === PaymentAttemptStatus.PENDING) {
@@ -106,6 +114,10 @@ export async function POST(request: NextRequest) {
           providerSessionId: session.providerSessionId,
           providerRedirectUrl: session.redirectUrl || null,
         },
+      });
+      await tx.order.update({
+        where: { id: order.id },
+        data: { paymentStatus: "PENDING" },
       });
       await writeAuditLog(request, {
         action: "payment.initialized",
