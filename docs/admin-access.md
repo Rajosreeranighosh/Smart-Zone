@@ -1,6 +1,6 @@
 # Admin access and catalogue API
 
-This milestone adds the server-side foundations for admin access. It does not create a public admin dashboard or connect the public storefront catalogue to PostgreSQL.
+This milestone provides server-side admin access plus a protected browser dashboard at `/admin`. The dashboard supports staff sign-in, product creation as DRAFT, product status changes, and an ADMIN-only recent audit-log view. The public storefront catalogue still uses sample in-memory data and is not yet connected to PostgreSQL.
 
 ## Environment
 
@@ -28,7 +28,7 @@ node scripts/create-admin.mjs
 
 The script stores a salted scrypt password hash. Re-running it for the same email resets that account's password and role to ADMIN; protect access to the deployment environment accordingly.
 
-## Authentication endpoints
+## Admin dashboard\n\nOpen `/admin` to sign in. The dashboard loads the authenticated profile from `GET /api/admin/auth/me`, shows catalogue counts, lets ADMIN and CATALOG_MANAGER users create products and change product status, and exposes recent audit records to ADMIN users only. New products remain DRAFT until explicitly published. The dashboard is a management interface, not a customer checkout or order-management system.\n\n## Authentication endpoints
 
 - `POST /api/admin/auth/login` — accepts JSON `{ "email": "...", "password": "..." }`; sets a 12-hour, HttpOnly, SameSite=Strict session cookie.
 - `POST /api/admin/auth/logout` — revokes the current session and clears the cookie.
@@ -50,7 +50,7 @@ Supplier offers and supplier costs are deliberately excluded from API selections
 
 Product creation and updates now write server-side `AuditLog` records containing the acting user, action, product ID, changed field names, timestamp, and limited request context (trusted `X-Real-IP` and a truncated user-agent). Passwords, session tokens, supplier costs, and full request bodies are not recorded. Audit rows remain after an administrator is deleted; the actor reference becomes null. The migration is `20261130210000_add_audit_logs`.
 
-`GET /api/admin/audit-logs` is now available to ADMIN users only. It supports cursor pagination (`limit` 1–100 and `cursor`) and exact `action` / `entityType` filters. It returns actor identity and request IP/user-agent metadata; protect this endpoint and its responses accordingly. Login successes, failed credential attempts (including the attempt that triggers a rate-limit block), logout, product creation, and product updates are recorded. Repeated requests during an active login block are deliberately not logged individually to prevent audit-log flooding. Login session creation and its success event, logout session revocation and its event, and product mutations and their events are committed atomically. Audit UI, retention policy, export, and alerting remain future work. Restrict direct database access and backups because audit records can contain operational metadata.
+`GET /api/admin/audit-logs` is now available to ADMIN users only. It supports cursor pagination (`limit` 1–100 and `cursor`) and exact `action` / `entityType` filters. It returns actor identity and request IP/user-agent metadata; protect this endpoint and its responses accordingly. Login successes, failed credential attempts (including the attempt that triggers a rate-limit block), logout, product creation, and product updates are recorded. Repeated requests during an active login block are deliberately not logged individually to prevent audit-log flooding. Login session creation and its success event, logout session revocation and its event, and product mutations and their events are committed atomically. The dashboard currently displays the latest 50 audit records. Advanced filtering, cursor-based paging controls, retention policy, export, and alerting remain future work. Restrict direct database access and backups because audit records can contain operational metadata.
 
 ## Production hardening still required
 
