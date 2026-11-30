@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { verifyStripeWebhookSignature } from "@/app/lib/payment-webhooks";
+import { verifyStripeWebhookSignature } from "@/app/lib/payment-signature";
 
 const secret = "whsec_test_secret";
 const now = 1_800_000_000;
