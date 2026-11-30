@@ -28,6 +28,11 @@ export async function GET(request: NextRequest) {
   }
 
   try {
+    if (cursor) {
+      const cursorOrder = await prisma.order.findUnique({ where: { id: cursor }, select: { id: true } });
+      if (!cursorOrder) return NextResponse.json({ error: "Invalid order cursor." }, { status: 400 });
+    }
+
     const orders = await prisma.order.findMany({
       where: {
         ...(rawStatus ? { status: rawStatus as OrderStatus } : {}),
