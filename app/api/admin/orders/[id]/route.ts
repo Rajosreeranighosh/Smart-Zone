@@ -129,14 +129,14 @@ export async function PATCH(request: NextRequest, context: Context) {
           ...(reason ? { reason } : {}),
         },
       }, tx);
-      return { kind: "updated" as const, status: target };
+      return { kind: "updated" as const, status: target, paymentStatus: order.paymentStatus };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 
     if (updated.kind === "not-found") return NextResponse.json({ error: "Order not found." }, { status: 404 });
     if (updated.kind === "invalid-transition") return NextResponse.json({ error: `Cannot move an order from ${updated.current} to ${target}.` }, { status: 409 });
     if (updated.kind === "payment-review") return NextResponse.json({ error: "Orders with pending or confirmed payments require payment-provider reconciliation before cancellation." }, { status: 409 });
     if (updated.kind === "conflict") return NextResponse.json({ error: "Order changed concurrently. Refresh and try again." }, { status: 409 });
-    return NextResponse.json({ data: { id, status: updated.status, paymentStatus: "UNPAID" } }, { headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json({ data: { id, status: updated.status, paymentStatus: updated.paymentStatus } }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     if (error instanceof InventoryReleaseError) return NextResponse.json({ error: "Inventory reservation mismatch; no order changes were saved. Contact an administrator." }, { status: 409 });
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") {
