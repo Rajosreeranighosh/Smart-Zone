@@ -143,7 +143,7 @@ export default function AdminOrdersPage() {
           <div><p className="admin-kicker">ACCOUNTABILITY</p><h3>Order activity history</h3></div>
           {selected.auditHistory?.length ? <div className="admin-audit-list">{selected.auditHistory.map(event => <article key={event.id}>
             <div><strong>{event.action.replaceAll(".", " ")}</strong><small>{event.actor ? event.actor.name + " · " + event.actor.role : "System / customer"} · {new Date(event.createdAt).toLocaleString()}</small>
-            {event.metadata && <small>{Object.entries(event.metadata as Record<string, unknown>).map(([key, value]) => key + ": " + (typeof value === "string" ? value : JSON.stringify(value))).join(" · ")}</small>}</div>
+            {event.metadata !== null && typeof event.metadata === "object" && <small>{Object.entries(event.metadata as Record<string, unknown>).map(([key, value]) => key + ": " + (typeof value === "string" ? value : JSON.stringify(value))).join(" · ")}</small>}</div>
           </article>)}</div> : <p className="admin-muted">No activity has been recorded for this order yet.</p>}
         </section>
         <div className="admin-order-actions"><div><p className="admin-kicker">FULFILMENT STATUS</p><h3>{selected.status}</h3><p className="admin-muted">Allowed next steps: {nextStatus[selected.status].length ? nextStatus[selected.status].join(", ") : "No further transitions"}.</p></div>
