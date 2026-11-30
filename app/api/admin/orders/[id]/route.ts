@@ -45,8 +45,15 @@ export async function GET(request: NextRequest, context: Context) {
       },
     });
     if (!order) return NextResponse.json({ error: "Order not found." }, { status: 404 });
+    const auditHistory = await prisma.auditLog.findMany({
+      where: { entityType: "order", entityId: id },
+      orderBy: { createdAt: "desc" },
+      take: 50,
+      select: { id: true, action: true, metadata: true, createdAt: true, actor: { select: { name: true, role: true } } },
+    });
     return NextResponse.json({ data: {
       ...order,
+      auditHistory,
       subtotalMinor: order.subtotalMinor.toString(),
       shippingMinor: order.shippingMinor.toString(),
       discountMinor: order.discountMinor.toString(),
