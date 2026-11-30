@@ -3,6 +3,7 @@ import { createAdminSession, setAdminSessionCookie, verifyPassword } from "@/app
 import { requireSameOrigin } from "@/app/lib/request-security";
 import { prisma } from "@/app/lib/prisma";
 import { clearLoginFailures, createLoginThrottleKey, getLoginClientIp, isLoginBlocked, recordLoginFailure } from "@/app/lib/login-rate-limit";
+import { writeAuditLog } from "@/app/lib/audit-log";
 
 export const runtime = "nodejs";
 
@@ -25,6 +26,11 @@ export async function POST(request: NextRequest) {
   const throttleKey = createLoginThrottleKey(email, getLoginClientIp(request));
   const retryAfter = await isLoginBlocked(throttleKey);
   if (retryAfter > 0) {
+    await writeAuditLog(request, {
+      action: "auth.login_blocked",
+      entityType: "authentication",
+      metadata: { reason: "rate_limited" },
+    });
     return NextResponse.json(
       { error: "Too many login attempts. Try again later." },
       { status: 429, headers: { "Retry-After": String(retryAfter) } },
@@ -37,6 +43,11 @@ export async function POST(request: NextRequest) {
   });
   if (!user?.isActive || !user.passwordHash || !(await verifyPassword(password, user.passwordHash))) {
     const retryAfter = await recordLoginFailure(throttleKey);
+    await writeAuditLog(request, {
+      action: "auth.login_failed",
+      entityType: "authentication",
+      metadata: { reason: "invalid_credentials", rateLimited: retryAfter > 0 },
+    });
     if (retryAfter > 0) {
       return NextResponse.json(
         { error: "Too many login attempts. Try again later." },
@@ -48,6 +59,11 @@ export async function POST(request: NextRequest) {
 
   await clearLoginFailures(throttleKey);
   const { token, expiresAt } = await createAdminSession(user.id);
+  await writeAuditLog(request, {
+    actorId: user.id,
+    action: "auth.login_succeeded",
+    entityType: "authentication",
+  });
   const response = NextResponse.json({ authenticated: true });
   setAdminSessionCookie(response, token, expiresAt);
   return response;
