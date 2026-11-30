@@ -6,12 +6,15 @@ import { createAdminSession, ADMIN_SESSION_COOKIE } from "@/app/lib/admin-auth";
 import { POST as createProduct } from "@/app/api/admin/products/route";
 import { PATCH as updateProduct } from "@/app/api/admin/products/[id]/route";
 import { listPublishedCategories, listPublishedProducts } from "@/app/lib/public-products";
+import { POST as createOrder } from "@/app/api/orders/route";
 
 const databaseAvailable = Boolean(process.env.DATABASE_URL);
 const createdProductIds: string[] = [];
+const createdOrderIds: string[] = [];
 const createdUserIds: string[] = [];
 
 afterAll(async () => {
+  if (createdOrderIds.length) await prisma.order.deleteMany({ where: { id: { in: createdOrderIds } } });
   if (createdProductIds.length) {
     await prisma.product.deleteMany({ where: { id: { in: createdProductIds } } });
   }
@@ -81,4 +84,66 @@ describe.skipIf(!databaseAvailable)("PostgreSQL catalogue integration", () => {
     expect(archiveResponse.status).toBe(200);
     expect((await listPublishedProducts()).some((product) => product.id === created.id)).toBe(false);
   });
+
+  it("creates orders using database prices, reserves stock once, and safely replays idempotent checkout", async () => {
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const product = await prisma.product.create({
+      data: {
+        slug: `checkout-product-${suffix}`,
+        name: "Checkout Integration Product",
+        description: "A product created for checkout integration coverage.",
+        category: "Checkout Integration",
+        status: "PUBLISHED",
+        prices: { create: { currency: CurrencyCode.BDT, amount: 15000n } },
+        inventory: { create: { quantityOnHand: 5, quantityHeld: 0 } },
+      },
+    });
+    createdProductIds.push(product.id);
+    const key = `checkout-integration-${suffix}`;
+    const checkoutRequest = (quantity: number, idempotencyKey = key) => new NextRequest(
+      "https://shop.example/api/orders",
+      {
+        method: "POST",
+        headers: {
+          origin: "https://shop.example",
+          "content-type": "application/json",
+          "idempotency-key": idempotencyKey,
+        },
+        body: JSON.stringify({
+          customerName: "Checkout Integration",
+          customerEmail: "checkout@example.test",
+          customerPhone: "+8801700000000",
+          currency: "BDT",
+          shippingAddress1: "12 Integration Road",
+          shippingCity: "Satkhira",
+          shippingCountry: "Bangladesh",
+          items: [{ productId: product.id, quantity }],
+          totalMinor: 1,
+          unitPriceMinor: 1,
+        }),
+      },
+    );
+
+    const firstResponse = await createOrder(checkoutRequest(2));
+    expect(firstResponse.status).toBe(201);
+    const first = (await firstResponse.json()).data as { id: string; totalMinor: string; paymentStatus: string };
+    createdOrderIds.push(first.id);
+    expect(first).toMatchObject({ totalMinor: "30000", paymentStatus: "UNPAID" });
+    expect(await prisma.inventoryRecord.findUnique({ where: { productId: product.id } }))
+      .toMatchObject({ quantityOnHand: 5, quantityHeld: 2 });
+
+    const replayResponse = await createOrder(checkoutRequest(2));
+    expect(replayResponse.status).toBe(200);
+    expect((await replayResponse.json()).data.id).toBe(first.id);
+    expect(await prisma.inventoryRecord.findUnique({ where: { productId: product.id } }))
+      .toMatchObject({ quantityHeld: 2 });
+
+    const unavailableKey = `checkout-insufficient-${suffix}`;
+    const unavailableResponse = await createOrder(checkoutRequest(4, unavailableKey));
+    expect(unavailableResponse.status).toBe(409);
+    expect(await prisma.order.count({ where: { idempotencyKey: unavailableKey } })).toBe(0);
+    expect(await prisma.inventoryRecord.findUnique({ where: { productId: product.id } }))
+      .toMatchObject({ quantityHeld: 2 });
+  });
+
 });
