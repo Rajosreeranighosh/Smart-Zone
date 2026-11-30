@@ -240,7 +240,7 @@ model OrderItem {
   productName      String
   variantSku       String?
   quantity         Int
-  stockReserved    Boolean  @default(false)
+  stockReserved    Boolean?
   unitPriceMinor   BigInt
   lineTotalMinor   BigInt
   createdAt        DateTime @default(now())
