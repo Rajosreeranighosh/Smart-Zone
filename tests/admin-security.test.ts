@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { UserRole } from "@prisma/client";
 import { POST as loginPost } from "@/app/api/admin/auth/login/route";
 import { POST as logoutPost } from "@/app/api/admin/auth/logout/route";
+import { GET as auditLogsGet } from "@/app/api/admin/audit-logs/route";
 
 const prismaMock = vi.hoisted(() => ({
   adminSession: { findUnique: vi.fn(), create: vi.fn(), updateMany: vi.fn() },
@@ -10,7 +11,7 @@ const prismaMock = vi.hoisted(() => ({
   loginRateLimit: { findUnique: vi.fn(), deleteMany: vi.fn() },
   $queryRaw: vi.fn(),
   $transaction: vi.fn(),
-  auditLog: { create: vi.fn() },
+  auditLog: { create: vi.fn(), findMany: vi.fn() },
 }));
 
 vi.mock("@/app/lib/prisma", () => ({ prisma: prismaMock }));
@@ -203,6 +204,7 @@ describe("admin login and logout route behavior", () => {
     prismaMock.loginRateLimit.deleteMany.mockReset();
     prismaMock.$queryRaw.mockReset();
     prismaMock.auditLog.create.mockReset();
+    prismaMock.auditLog.findMany.mockReset();
   });
 
   it("returns 429 and Retry-After before checking credentials when blocked", async () => {
@@ -297,5 +299,61 @@ describe("admin login and logout route behavior", () => {
     expect(logoutResponse.status).toBe(403);
     expect(prismaMock.user.findUnique).not.toHaveBeenCalled();
     expect(prismaMock.adminSession.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+
+describe("admin audit log API", () => {
+  beforeEach(() => {
+    prismaMock.adminSession.findUnique.mockReset();
+    prismaMock.auditLog.findMany.mockReset();
+  });
+
+  it("restricts audit records to ADMIN users", async () => {
+    prismaMock.adminSession.findUnique.mockResolvedValue(activeSession({
+      user: { ...activeSession().user, role: UserRole.CATALOG_MANAGER },
+    }));
+    const response = await auditLogsGet(new NextRequest("https://shop.example/api/admin/audit-logs", {
+      headers: { cookie: `${ADMIN_SESSION_COOKIE}=token-value` },
+    }));
+    expect(response.status).toBe(403);
+    expect(prismaMock.auditLog.findMany).not.toHaveBeenCalled();
+  });
+
+  it("returns paginated audit records without caching", async () => {
+    prismaMock.adminSession.findUnique.mockResolvedValue(activeSession());
+    prismaMock.auditLog.findMany.mockResolvedValue([{
+      id: "audit-1",
+      action: "product.updated",
+      entityType: "product",
+      entityId: "product-1",
+      metadata: { changedFields: ["name"] },
+      ipAddress: "203.0.113.1",
+      userAgent: "test-agent",
+      createdAt: new Date(),
+      actor: { id: "user-1", email: "admin@example.com", name: "Admin" },
+    }]);
+    const response = await auditLogsGet(new NextRequest(
+      "https://shop.example/api/admin/audit-logs?limit=10&action=product.updated&entityType=product",
+      { headers: { cookie: `${ADMIN_SESSION_COOKIE}=token-value` } },
+    ));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toMatchObject({ data: [{ id: "audit-1", action: "product.updated" }], nextCursor: null });
+    expect(prismaMock.auditLog.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { action: "product.updated", entityType: "product" },
+      take: 11,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    }));
+  });
+
+  it("rejects invalid pagination and filter values", async () => {
+    prismaMock.adminSession.findUnique.mockResolvedValue(activeSession());
+    const response = await auditLogsGet(new NextRequest(
+      "https://shop.example/api/admin/audit-logs?limit=1000",
+      { headers: { cookie: `${ADMIN_SESSION_COOKIE}=token-value` } },
+    ));
+    expect(response.status).toBe(400);
+    expect(prismaMock.auditLog.findMany).not.toHaveBeenCalled();
   });
 });
