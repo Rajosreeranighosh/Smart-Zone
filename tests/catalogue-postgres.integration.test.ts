@@ -292,7 +292,7 @@ describe.skipIf(!databaseAvailable)("PostgreSQL catalogue integration", () => {
         slug: `legacy-product-${suffix}`, name: "Legacy Reservation Product",
         description: "Legacy reservation test.", category: "Test", status: "PUBLISHED",
         prices: { create: { currency: CurrencyCode.BDT, amount: 1200n } },
-        inventory: { create: { quantityOnHand: 6, quantityHeld: 1 } },
+        inventory: { create: { quantityOnHand: 6, quantityHeld: 0 } },
       },
     });
     createdProductIds.push(product.id);
