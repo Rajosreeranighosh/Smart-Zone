@@ -26,11 +26,6 @@ export async function POST(request: NextRequest) {
   const throttleKey = createLoginThrottleKey(email, getLoginClientIp(request));
   const retryAfter = await isLoginBlocked(throttleKey);
   if (retryAfter > 0) {
-    await writeAuditLog(request, {
-      action: "auth.login_blocked",
-      entityType: "authentication",
-      metadata: { reason: "rate_limited" },
-    });
     return NextResponse.json(
       { error: "Too many login attempts. Try again later." },
       { status: 429, headers: { "Retry-After": String(retryAfter) } },
@@ -58,11 +53,14 @@ export async function POST(request: NextRequest) {
   }
 
   await clearLoginFailures(throttleKey);
-  const { token, expiresAt } = await createAdminSession(user.id);
-  await writeAuditLog(request, {
-    actorId: user.id,
-    action: "auth.login_succeeded",
-    entityType: "authentication",
+  const { token, expiresAt } = await prisma.$transaction(async (tx) => {
+    const session = await createAdminSession(user.id, tx);
+    await writeAuditLog(request, {
+      actorId: user.id,
+      action: "auth.login_succeeded",
+      entityType: "authentication",
+    }, tx);
+    return session;
   });
   const response = NextResponse.json({ authenticated: true });
   setAdminSessionCookie(response, token, expiresAt);
