@@ -57,7 +57,16 @@ export async function POST(request: NextRequest) {
         });
       }
       if (provider === PaymentProvider.STRIPE && attempt.providerSessionId) {
-        return error("This payment attempt is already initialized. Continue with its existing client session.", 409);
+        const session = await createProviderSession({
+          provider,
+          order,
+          merchantReference: attempt.merchantReference,
+          idempotencyKey,
+        });
+        return NextResponse.json({ data: {
+          provider,
+          clientSecret: session.clientSecret,
+        } }, { headers: { "Cache-Control": "no-store" } });
       }
     }
     if (attempt && attempt.status !== PaymentAttemptStatus.CREATED) {
@@ -82,9 +91,7 @@ export async function POST(request: NextRequest) {
       provider,
       order,
       merchantReference: attempt.merchantReference,
-      attemptId: attempt.id,
       idempotencyKey,
-      requestOrigin: request.nextUrl.origin,
     });
 
     await prisma.paymentAttempt.update({
@@ -104,13 +111,6 @@ export async function POST(request: NextRequest) {
   } catch (cause) {
     if (cause instanceof Prisma.PrismaClientKnownRequestError && cause.code === "P2002") {
       return error("This payment request is already being processed. Retry with the same idempotency key.", 409);
-    }
-    const attemptKey = request.headers.get("idempotency-key")?.trim();
-    if (attemptKey) {
-      await prisma.paymentAttempt.updateMany({
-        where: { idempotencyKey: attemptKey, status: PaymentAttemptStatus.CREATED },
-        data: { status: PaymentAttemptStatus.FAILED },
-      }).catch(() => undefined);
     }
     return error("Payment initialization is temporarily unavailable. Retry with the same idempotency key.", 503);
   }
