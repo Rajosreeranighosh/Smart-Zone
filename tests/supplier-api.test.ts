@@ -16,7 +16,7 @@ import { ADMIN_SESSION_COOKIE } from "@/app/lib/admin-auth";
 import { GET as suppliersGet, POST as suppliersPost } from "@/app/api/admin/suppliers/route";
 import { GET as offersGet, POST as offersPost } from "@/app/api/admin/supplier-offers/route";
 
-const session = (role = UserRole.ADMIN) => ({
+const session = (role: UserRole = UserRole.ADMIN) => ({
   id: "session-1", expiresAt: new Date(Date.now() + 60_000), revokedAt: null,
   user: { id: "user-1", email: "admin@example.com", name: "Admin", role, isActive: true },
 });
@@ -87,7 +87,7 @@ describe("private sourcing API", () => {
     expect(db.supplierOffer.findMany).not.toHaveBeenCalled();
 
     db.adminSession.findUnique.mockResolvedValue(session());
-    db.supplierOffer.findMany.mockResolvedValue([{ id: "o1", unitCostMinor: 1234n, currency: "BDT" }]);
+    db.supplierOffer.findMany.mockResolvedValue([{ id: "o1", unitCostMinor: BigInt(1234), currency: "BDT" }]);
     const response = await offersGet(new NextRequest("https://shop.example/api/admin/supplier-offers", { headers: cookie }));
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ data: [{ id: "o1", unitCostMinor: "1234" }] });
@@ -106,7 +106,7 @@ describe("private sourcing API", () => {
     db.supplier.findUnique.mockResolvedValue({ id: "s1", isActive: true });
     db.supplierOffer.create.mockResolvedValue({
       id: "o1", productId: "p1", supplierId: "s1", supplierSku: "SKU-1",
-      unitCostMinor: 1234n, currency: "BDT", estimatedLeadTimeDays: 4, createdAt: new Date(),
+      unitCostMinor: BigInt(1234), currency: "BDT", estimatedLeadTimeDays: 4, createdAt: new Date(),
     });
     db.$transaction.mockImplementation(async (fn) => fn({
       product: { findUnique: db.product.findUnique },
