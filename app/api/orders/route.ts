@@ -163,6 +163,7 @@ export async function POST(request: NextRequest) {
           productSlug: product.slug,
           productName: product.name,
           quantity: item.quantity,
+          stockReserved: product.inventoryPolicy === "TRACK_QUANTITY",
           unitPriceMinor: price,
           lineTotalMinor: lineTotal,
         });
