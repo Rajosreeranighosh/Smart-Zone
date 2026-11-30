@@ -3,6 +3,7 @@ import { ProductStatus, UserRole } from "@prisma/client";
 import { requireAdminRole } from "@/app/lib/admin-auth";
 import { prisma } from "@/app/lib/prisma";
 import { requireSameOrigin } from "@/app/lib/request-security";
+import { writeAuditLog } from "@/app/lib/audit-log";
 
 export const runtime = "nodejs";
 const CATALOG_ROLES = [UserRole.ADMIN, UserRole.CATALOG_MANAGER];
@@ -70,6 +71,13 @@ export async function POST(request: NextRequest) {
         inventory: { create: { quantityOnHand: 0, quantityHeld: 0 } },
       },
       select: { id: true, slug: true, name: true, status: true, createdAt: true },
+    });
+    await writeAuditLog(request, {
+      actorId: auth.session!.user.id,
+      action: "product.created",
+      entityType: "product",
+      entityId: product.id,
+      metadata: { slug: product.slug, category: product.name ? category : category },
     });
     return NextResponse.json({ data: product }, { status: 201, headers: { "Cache-Control": "no-store" } });
   } catch (error) {
