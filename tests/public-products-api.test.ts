@@ -56,9 +56,14 @@ describe("public product catalogue API", () => {
   });
 
   it("does not fall back to demo products when the database is unavailable", async () => {
-    prismaMock.product.findMany.mockRejectedValue(new Error("database unavailable"));
+    // Throwing synchronously models a client that fails before returning a
+    // query promise and avoids creating an unhandled rejected mock promise.
+    prismaMock.product.findMany.mockImplementationOnce(() => {
+      throw new Error("database unavailable");
+    });
     const response = await GET(new NextRequest("https://shop.example/api/products"));
     expect(response.status).toBe(503);
     expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(prismaMock.product.findMany).toHaveBeenCalledTimes(1);
   });
 });
