@@ -2,7 +2,8 @@ import { CurrencyCode, PaymentAttemptStatus, PaymentProvider, Prisma } from "@pr
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/app/lib/prisma";
 import { writeAuditLog } from "@/app/lib/audit-log";
-import { createProviderSession, newMerchantReference } from "@/app/lib/payment-providers";
+import { createProviderSession } from "@/app/lib/payment-providers";
+import { newMerchantReference } from "@/app/lib/payment-reference";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -99,16 +100,23 @@ export async function POST(request: NextRequest) {
       });
     }
 
+    const paymentAttempt = attempt;
+    const claim = await prisma.paymentAttempt.updateMany({
+      where: { id: paymentAttempt.id, status: PaymentAttemptStatus.CREATED },
+      data: { status: PaymentAttemptStatus.PENDING },
+    });
+    if (claim.count !== 1) return error("This payment attempt is already being initialized.", 409);
+
     const session = await createProviderSession({
       provider,
       order,
-      merchantReference: attempt.merchantReference,
+      merchantReference: paymentAttempt.merchantReference,
       idempotencyKey,
     });
 
     await prisma.$transaction(async (tx) => {
       await tx.paymentAttempt.update({
-        where: { id: attempt.id },
+        where: { id: paymentAttempt.id },
         data: {
           status: PaymentAttemptStatus.PENDING,
           providerSessionId: session.providerSessionId,
@@ -122,7 +130,7 @@ export async function POST(request: NextRequest) {
       await writeAuditLog(request, {
         action: "payment.initialized",
         entityType: "payment_attempt",
-        entityId: attempt.id,
+        entityId: paymentAttempt.id,
         metadata: {
           orderId: order.id,
           provider,
@@ -138,6 +146,13 @@ export async function POST(request: NextRequest) {
       clientSecret: session.clientSecret,
     } }, { headers: { "Cache-Control": "no-store" } });
   } catch (cause) {
+    const retryKey = request.headers.get("idempotency-key")?.trim();
+    if (retryKey) {
+      await prisma.paymentAttempt.updateMany({
+        where: { idempotencyKey: retryKey, status: PaymentAttemptStatus.PENDING, providerSessionId: null },
+        data: { status: PaymentAttemptStatus.CREATED },
+      }).catch(() => undefined);
+    }
     if (cause instanceof Prisma.PrismaClientKnownRequestError && cause.code === "P2002") {
       return error("This payment request is already being processed. Retry with the same idempotency key.", 409);
     }
