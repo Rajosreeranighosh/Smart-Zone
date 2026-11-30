@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { newMerchantReference } from "@/app/lib/payment-providers";
+import { newMerchantReference } from "@/app/lib/payment-reference";
 
 describe("payment provider references", () => {
   it("generates unpredictable unique-format merchant references", () => {
