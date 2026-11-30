@@ -12,7 +12,9 @@ type Order = {
   shippingRegion?: string | null; shippingPostalCode?: string | null; shippingCountry: string;
   customerNote?: string | null; createdAt: string; updatedAt: string;
   items: { id: string; productName: string; productSlug: string; variantSku?: string | null;
-    quantity: number; unitPriceMinor: string; lineTotalMinor: string; stockReserved?: boolean }[];
+    quantity: number; unitPriceMinor: string; lineTotalMinor: string; stockReserved?: boolean | null }[];
+  auditHistory: { id: string; action: string; metadata: unknown; createdAt: string;
+    actor: { name: string; role: string } | null }[];
 };
 type User = { name: string; role: string };
 type Page = { limit: number; hasMore: boolean; nextCursor: string | null };
@@ -137,6 +139,13 @@ export default function AdminOrdersPage() {
         <div className="admin-audit-list">{selected.items.map(item => <article key={item.id}><div><strong>{item.productName}</strong><small>{item.productSlug}{item.variantSku ? ` · ${item.variantSku}` : ""} · Qty {item.quantity}{item.stockReserved === null ? " · reservation needs reconciliation" : item.stockReserved ? " · stock reserved" : " · no stock reservation"}</small></div><strong>{money(item.lineTotalMinor, selected.currency)}</strong></article>)}</div>
         <div className="admin-order-total"><span>Subtotal</span><strong>{money(selected.subtotalMinor, selected.currency)}</strong><span>Shipping</span><strong>{money(selected.shippingMinor, selected.currency)}</strong><span>Discount</span><strong>{money(selected.discountMinor, selected.currency)}</strong><span>Total</span><strong>{money(selected.totalMinor, selected.currency)}</strong></div>
         {selected.customerNote && <p><strong>Customer note:</strong> {selected.customerNote}</p>}
+        <section className="admin-order-audit">
+          <div><p className="admin-kicker">ACCOUNTABILITY</p><h3>Order activity history</h3></div>
+          {selected.auditHistory?.length ? <div className="admin-audit-list">{selected.auditHistory.map(event => <article key={event.id}>
+            <div><strong>{event.action.replaceAll(".", " ")}</strong><small>{event.actor ? event.actor.name + " · " + event.actor.role : "System / customer"} · {new Date(event.createdAt).toLocaleString()}</small>
+            {event.metadata && <small>{Object.entries(event.metadata as Record<string, unknown>).map(([key, value]) => key + ": " + (typeof value === "string" ? value : JSON.stringify(value))).join(" · ")}</small>}</div>
+          </article>)}</div> : <p className="admin-muted">No activity has been recorded for this order yet.</p>}
+        </section>
         <div className="admin-order-actions"><div><p className="admin-kicker">FULFILMENT STATUS</p><h3>{selected.status}</h3><p className="admin-muted">Allowed next steps: {nextStatus[selected.status].length ? nextStatus[selected.status].join(", ") : "No further transitions"}.</p></div>
           {canChange && nextStatus[selected.status].length > 0 && <div className="admin-order-controls"><label>Change reason (optional)<input maxLength={300} value={reason} onChange={e => setReason(e.target.value)} placeholder="Customer request, dispatch update…" /></label>{nextStatus[selected.status].map(target => <button key={target} disabled={busy} className={target === "CANCELLED" ? "admin-danger" : "admin-primary"} onClick={() => void updateStatus(target)}>{busy ? "Saving…" : target === "CANCELLED" ? "Cancel order" : `Move to ${target.toLowerCase()}`}</button>)}</div>}
         </div>
