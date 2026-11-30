@@ -35,6 +35,7 @@ export default function HomePage() {
   const [products, setProducts] = useState<PublicProduct[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
+  const [retry, setRetry] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -63,7 +64,7 @@ export default function HomePage() {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [category, search]);
+  }, [category, search, retry]);
 
   const visible = useMemo(() => products, [products]);
   return <main>
@@ -74,7 +75,7 @@ export default function HomePage() {
     <section className="shop-section" id="shop"><div className="section-heading"><div><p className="eyebrow">THE GOOD STUFF</p><h2>Little things. <em>Big joy.</em></h2><p className="section-subtitle">A few favourites to get you started. There’s plenty more to explore.</p></div><div className="search-wrap"><span>⌕</span><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search the store..." aria-label="Search products"/></div></div>
     <div className="category-row" id="categories" aria-label="Filter by category">{categories.map(c=><button key={c} className={category===c?"category-chip active":"category-chip"} onClick={()=>setCategory(c)}>{c}</button>)}</div>
     {loading && <div className="empty-state" role="status"><h3>Loading the collection…</h3></div>}
-    {!loading && loadError && <div className="empty-state" role="alert"><h3>Catalogue unavailable</h3><p>{loadError}</p><button onClick={()=>setSearch(value=>value)}>Try again</button></div>}
+    {!loading && loadError && <div className="empty-state" role="alert"><h3>Catalogue unavailable</h3><p>{loadError}</p><button onClick={()=>setRetry(value=>value+1)}>Try again</button></div>}
     {!loading && !loadError && <div className="product-grid">{visible.map(p=><article className="product-card" key={p.id}><div className="product-art mint"><Link className="product-emoji" href={"/products/"+encodeURIComponent(p.slug)} aria-label={"View "+p.name}>{p.images[0] ? <img src={p.images[0].url} alt={p.images[0].altText || p.name} loading="lazy" style={{width:"100%",height:"100%",objectFit:"contain"}}/> : "✦"}</Link><button className="heart-button" aria-label={"Save "+p.name} onClick={()=>setNotice("Wishlist is coming soon.")}>♡</button></div><div className="product-info"><p className="product-category">{p.category}</p><h3><Link href={"/products/"+encodeURIComponent(p.slug)}>{p.name}</Link></h3><div className="product-bottom"><strong>{priceFor(p,market)}</strong><button aria-label={"Add "+p.name+" to cart"} onClick={()=>{setCart(n=>n+1);setNotice(p.name+" added to your preview cart.");}}>＋</button></div></div></article>)}</div>}
     {!loading && !loadError && visible.length===0 && <div className="empty-state"><span>⌕</span><h3>No published products yet</h3><p>Check back soon for new discoveries.</p></div>}
     <p className="demo-note">Only published products are shown. Availability and delivery details are confirmed at checkout.</p></section>
