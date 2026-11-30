@@ -1,6 +1,7 @@
 import { CurrencyCode, PaymentAttemptStatus, PaymentProvider, Prisma } from "@prisma/client";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/app/lib/prisma";
+import { writeAuditLog } from "@/app/lib/audit-log";
 import { createProviderSession, newMerchantReference } from "@/app/lib/payment-providers";
 
 export const runtime = "nodejs";
@@ -26,8 +27,9 @@ export async function POST(request: NextRequest) {
     return error("Request body must be valid JSON.", 400);
   }
   if (!body || typeof body !== "object" || Array.isArray(body)) return error("Invalid request body.", 400);
-  const input = body as { orderId?: unknown; provider?: unknown };
+  const input = body as { orderId?: unknown; provider?: unknown; customerEmail?: unknown };
   if (typeof input.orderId !== "string" || input.orderId.length < 1 || input.orderId.length > 128
+    || typeof input.customerEmail !== "string" || input.customerEmail.length > 254
     || (input.provider !== "SSLCOMMERZ" && input.provider !== "STRIPE")) {
     return error("A valid order ID and payment provider are required.", 400);
   }
@@ -35,6 +37,7 @@ export async function POST(request: NextRequest) {
   try {
     const order = await prisma.order.findUnique({ where: { id: input.orderId } });
     if (!order) return error("Order not found.", 404);
+    if (input.customerEmail.trim().toLowerCase() !== order.customerEmail) return error("Order not found.", 404);
     if (order.status === "CANCELLED") return error("Cancelled orders cannot be paid.", 409);
     if (order.paymentStatus === "PAID") return error("This order is already paid.", 409);
     if (order.paymentStatus === "REFUNDED") return error("This order has been refunded.", 409);
@@ -46,7 +49,8 @@ export async function POST(request: NextRequest) {
     }
 
     let attempt = await prisma.paymentAttempt.findUnique({ where: { idempotencyKey } });
-    if (attempt && (attempt.orderId !== order.id || attempt.provider !== provider)) {
+    if (attempt && (attempt.orderId !== order.id || attempt.provider !== provider
+      || attempt.amountMinor !== order.totalMinor || attempt.currency !== order.currency)) {
       return error("This idempotency key was already used for a different payment.", 409);
     }
 
@@ -94,13 +98,26 @@ export async function POST(request: NextRequest) {
       idempotencyKey,
     });
 
-    await prisma.paymentAttempt.update({
-      where: { id: attempt.id },
-      data: {
-        status: PaymentAttemptStatus.PENDING,
-        providerSessionId: session.providerSessionId,
-        providerRedirectUrl: session.redirectUrl || null,
-      },
+    await prisma.$transaction(async (tx) => {
+      await tx.paymentAttempt.update({
+        where: { id: attempt.id },
+        data: {
+          status: PaymentAttemptStatus.PENDING,
+          providerSessionId: session.providerSessionId,
+          providerRedirectUrl: session.redirectUrl || null,
+        },
+      });
+      await writeAuditLog(request, {
+        action: "payment.initialized",
+        entityType: "payment_attempt",
+        entityId: attempt.id,
+        metadata: {
+          orderId: order.id,
+          provider,
+          currency: order.currency,
+          amountMinor: order.totalMinor.toString(),
+        },
+      }, tx);
     });
 
     return NextResponse.json({ data: {
