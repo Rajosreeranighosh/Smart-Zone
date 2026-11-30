@@ -34,7 +34,7 @@ The script stores a salted scrypt password hash. Re-running it for the same emai
 - `POST /api/admin/auth/logout` — revokes the current session and clears the cookie.
 - `GET /api/admin/auth/me` — returns the authenticated user or 401.
 
-Session tokens are random, stored only as SHA-256 hashes in `AdminSession`, and checked against expiry, revocation, and active user status on each request. Passwords use Node.js scrypt.
+Session tokens are random, stored only as SHA-256 hashes in `AdminSession`, and checked against expiry, revocation, and active user status on each request. Passwords use Node.js scrypt. Failed logins are throttled in PostgreSQL by a SHA-256 key derived from the normalized email and the client IP supplied by the trusted reverse proxy (`X-Real-IP`). Five failed attempts within 15 minutes trigger a 15-minute block; a successful login clears that key. Responses use HTTP 429 with `Retry-After` while blocked. Configure the proxy to overwrite `X-Real-IP`; without that header, attempts are still throttled per account but not separated by client IP.
 
 ## Product administration endpoints
 
@@ -48,4 +48,4 @@ Supplier offers and supplier costs are deliberately excluded from API selections
 
 ## Production hardening still required
 
-Before exposing admin login publicly, add a distributed login rate limiter, deployment-specific trusted-origin/CSRF validation, security monitoring and alerting, and automated auth/authorization tests. Configure HTTPS at the deployment edge. This foundation has not yet been penetration-tested, and no production database has been provisioned or migrated by this repository change.
+Before exposing admin login publicly, add automated auth/authorization and rate-limit integration tests, security monitoring and alerting, and deployment-specific trusted-proxy validation. Configure HTTPS at the deployment edge and apply the new `login_rate_limits` table using the included SQL migration after the existing Prisma tables are provisioned (or sync the complete Prisma schema during initial development setup). The repository still has no complete baseline migration history, no production database has been provisioned, and this foundation has not been penetration-tested.
