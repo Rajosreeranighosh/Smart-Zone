@@ -1,2 +1,2 @@
 ALTER TABLE "OrderItem"
-ADD COLUMN "stockReserved" BOOLEAN NOT NULL DEFAULT FALSE;
+ADD COLUMN "stockReserved" BOOLEAN;
