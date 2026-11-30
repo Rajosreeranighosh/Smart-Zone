@@ -279,4 +279,44 @@ describe.skipIf(!databaseAvailable)("PostgreSQL catalogue integration", () => {
       .toMatchObject({ status: "CONFIRMED", paymentStatus: "UNPAID" });
   });
 
+
+
+  it("requires reconciliation before cancelling orders created before reservation tracking", async () => {
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const user = await prisma.user.create({ data: { email: `legacy-order-${suffix}@example.test`, name: "Order Admin", role: UserRole.ADMIN } });
+    createdUserIds.push(user.id);
+    const session = await createAdminSession(user.id);
+    const product = await prisma.product.create({
+      data: {
+        slug: `legacy-product-${suffix}`, name: "Legacy Reservation Product",
+        description: "Legacy reservation test.", category: "Test", status: "PUBLISHED",
+        prices: { create: { currency: CurrencyCode.BDT, amount: 1200n } },
+        inventory: { create: { quantityOnHand: 6, quantityHeld: 1 } },
+      },
+    });
+    createdProductIds.push(product.id);
+    const checkout = new NextRequest("https://shop.example/api/orders", {
+      method: "POST", headers: { origin: "https://shop.example", "content-type": "application/json", "idempotency-key": `legacy-order-${suffix}` },
+      body: JSON.stringify({
+        customerName: "Legacy Test", customerEmail: "legacy@example.test", customerPhone: "+8801700000000",
+        currency: "BDT", shippingAddress1: "4 Test Road", shippingCity: "Satkhira",
+        shippingCountry: "Bangladesh", items: [{ productId: product.id, quantity: 1 }],
+      }),
+    });
+    const checkoutResponse = await createOrder(checkout);
+    expect(checkoutResponse.status).toBe(201);
+    const orderId = (await checkoutResponse.json()).data.id as string;
+    createdOrderIds.push(orderId);
+    await prisma.orderItem.updateMany({ where: { orderId }, data: { stockReserved: null } });
+
+    const response = await changeOrderStatus(new NextRequest(`https://shop.example/api/admin/orders/${orderId}`, {
+      method: "PATCH",
+      headers: { origin: "https://shop.example", cookie: `${ADMIN_SESSION_COOKIE}=${session.token}`, "content-type": "application/json" },
+      body: JSON.stringify({ status: "CANCELLED" }),
+    }), { params: Promise.resolve({ id: orderId }) });
+    expect(response.status).toBe(409);
+    expect(await prisma.order.findUnique({ where: { id: orderId }, select: { status: true } })).toMatchObject({ status: "PENDING" });
+    expect(await prisma.inventoryRecord.findUnique({ where: { productId: product.id } })).toMatchObject({ quantityHeld: 1 });
+  });
+
 });
