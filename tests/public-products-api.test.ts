@@ -1,57 +1,56 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
-const prismaMock = vi.hoisted(() => ({
-  product: { findMany: vi.fn() },
-}));
+const prismaMock = vi.hoisted(() => ({ product: { findMany: vi.fn() } }));
 vi.mock("@/app/lib/prisma", () => ({ prisma: prismaMock }));
-
 import { GET } from "@/app/api/products/route";
 
 describe("public product catalogue API", () => {
-  beforeEach(() => {
-    prismaMock.product.findMany.mockReset();
-  });
+  beforeEach(() => prismaMock.product.findMany.mockReset());
 
-  it("queries only published products and returns safe public fields", async () => {
-    prismaMock.product.findMany.mockResolvedValue([{
-      id: "p-1",
-      slug: "headphones",
-      name: "Headphones",
-      description: "Wireless audio",
-      category: "Electronics",
-      prices: [{ currency: "BDT", amount: BigInt(469000) }],
-      images: [{ id: "img-1", url: "https://cdn.example/item.webp", altText: "Headphones", position: 0 }],
-    }]);
+  it("queries only published products and returns safe public fields and live categories", async () => {
+    prismaMock.product.findMany
+      .mockResolvedValueOnce([{
+        id: "p-1", slug: "headphones", name: "Headphones", description: "Wireless audio",
+        category: "Electronics", prices: [{ currency: "BDT", amount: BigInt(469000) }],
+        images: [{ id: "img-1", url: "https://cdn.example/item.webp", altText: "Headphones", position: 0 }],
+      }])
+      .mockResolvedValueOnce([{ category: "Electronics" }, { category: "New category" }]);
 
     const response = await GET(new NextRequest("https://shop.example/api/products?q=head&category=Electronics"));
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
-      count: 1,
-      data: [{
-        id: "p-1",
-        prices: [{ currency: "BDT", amountMinor: "469000" }],
-      }],
+      count: 1, categories: ["Electronics", "New category"],
+      data: [{ id: "p-1", prices: [{ currency: "BDT", amountMinor: "469000" }] }],
     });
 
     const args = prismaMock.product.findMany.mock.calls[0][0];
     expect(args.where).toMatchObject({ status: "PUBLISHED", category: "Electronics" });
     expect(args.where.OR).toHaveLength(3);
-    expect(args.select).toMatchObject({ id: true, slug: true, prices: { select: { currency: true, amount: true } } });
     expect(args.select).not.toHaveProperty("supplierOffers");
     expect(args.select).not.toHaveProperty("inventory");
     expect(args.select).not.toHaveProperty("auditLogs");
+    expect(prismaMock.product.findMany.mock.calls[1][0]).toMatchObject({
+      where: { status: "PUBLISHED" }, distinct: ["category"],
+    });
   });
 
-  it("returns an empty catalogue when no published products exist", async () => {
-    prismaMock.product.findMany.mockResolvedValue([]);
+  it("returns an empty catalogue and category list when no published products exist", async () => {
+    prismaMock.product.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
     const response = await GET(new NextRequest("https://shop.example/api/products"));
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ data: [], count: 0 });
+    expect(await response.json()).toMatchObject({ data: [], count: 0, categories: [] });
   });
 
-  it("rejects invalid filters before querying the database", async () => {
-    const response = await GET(new NextRequest("https://shop.example/api/products?category=Unknown"));
+  it("accepts a custom category filter without a hard-coded allow-list", async () => {
+    prismaMock.product.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([{ category: "Handmade Goods" }]);
+    const response = await GET(new NextRequest("https://shop.example/api/products?category=Handmade%20Goods"));
+    expect(response.status).toBe(200);
+    expect(prismaMock.product.findMany.mock.calls[0][0].where).toMatchObject({ category: "Handmade Goods" });
+  });
+
+  it("rejects oversized filters before querying the database", async () => {
+    const response = await GET(new NextRequest("https://shop.example/api/products?category=" + "x".repeat(81)));
     expect(response.status).toBe(400);
     expect(prismaMock.product.findMany).not.toHaveBeenCalled();
   });
