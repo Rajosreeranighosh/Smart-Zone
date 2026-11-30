@@ -11,7 +11,7 @@ export function verifyStripeWebhookSignature(
   const parts = signatureHeader.split(",").map((part) => part.trim().split("=", 2));
   const timestamp = parts.find(([key]) => key === "t")?.[1];
   const signatures = parts.filter(([key]) => key === "v1").map(([, value]) => value);
-  if (!timestamp || !/^\\d+$/.test(timestamp) || signatures.length === 0) return false;
+  if (!timestamp || !/^\d+$/.test(timestamp) || signatures.length === 0) return false;
   const timestampNumber = Number(timestamp);
   if (!Number.isSafeInteger(timestampNumber) || Math.abs(nowSeconds - timestampNumber) > MAX_CLOCK_SKEW_SECONDS) return false;
   const expected = createHmac("sha256", secret).update(timestamp + "." + rawBody, "utf8").digest();
