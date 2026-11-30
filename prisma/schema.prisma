@@ -42,6 +42,7 @@ model User {
   updatedAt    DateTime @updatedAt
 
   sessions     AdminSession[]
+  auditLogs    AuditLog[]
 
   @@index([role, isActive])
 }
@@ -181,4 +182,22 @@ model SupplierOffer {
 
   @@unique([supplierId, supplierSku])
   @@index([productId, supplierId])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  action     String
+  entityType String
+  entityId   String?
+  metadata   Json?
+  ipAddress  String?
+  userAgent  String?
+  createdAt  DateTime @default(now())
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([actorId, createdAt])
+  @@index([entityType, entityId, createdAt])
+  @@index([action, createdAt])
 }
