@@ -8,6 +8,8 @@ type Product = {
   id: string; name: string; slug: string; category: string; status: "DRAFT" | "PUBLISHED" | "ARCHIVED";
   prices: { currency: "BDT" | "USD"; amountMinor: string }[]; updatedAt: string;
 };
+type Supplier = { id: string; name: string; contactEmail: string | null; website: string | null; isActive: boolean; _count: { offers: number } };
+type SupplierOffer = { id: string; supplierSku: string; unitCostMinor: string; currency: "BDT" | "USD"; estimatedLeadTimeDays: number | null; product: { name: string; slug: string }; supplier: { name: string; isActive: boolean } };
 type AuditEntry = {
   id: string; action: string; entityType: string; entityId: string | null;
   createdAt: string; ipAddress: string | null;
@@ -25,9 +27,13 @@ export default function AdminPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [tab, setTab] = useState<"products" | "audit">("products");
+  const [tab, setTab] = useState<"products" | "suppliers" | "audit">("products");
   const [products, setProducts] = useState<Product[]>([]);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [offers, setOffers] = useState<SupplierOffer[]>([]);
+  const [supplierForm, setSupplierForm] = useState({ name: "", contactEmail: "", website: "" });
+  const [offerForm, setOfferForm] = useState({ productId: "", supplierId: "", supplierSku: "", unitCost: "", currency: "BDT" as "BDT" | "USD", lead: "" });
   const [notice, setNotice] = useState("");
   const [form, setForm] = useState({ name: "", slug: "", category: "Electronics", description: "", amount: "", currency: "BDT" as "BDT" | "USD" });
 
@@ -36,6 +42,14 @@ export default function AdminPage() {
     const body = await readJson(response);
     if (!response.ok) throw new Error(String(body.error ?? "Could not load products."));
     setProducts((body.data as Product[]) ?? []);
+  }, []);
+
+  const loadSuppliers = useCallback(async () => {
+    const [sr, or] = await Promise.all([fetch("/api/admin/suppliers", { cache: "no-store" }), fetch("/api/admin/supplier-offers", { cache: "no-store" })]);
+    const [sb, ob] = await Promise.all([readJson(sr), readJson(or)]);
+    if (!sr.ok) throw new Error(String(sb.error ?? "Could not load suppliers."));
+    if (!or.ok) throw new Error(String(ob.error ?? "Could not load sourcing offers."));
+    setSuppliers((sb.data as Supplier[]) ?? []); setOffers((ob.data as SupplierOffer[]) ?? []);
   }, []);
 
   const loadAudit = useCallback(async () => {
@@ -61,8 +75,9 @@ export default function AdminPage() {
   useEffect(() => {
     if (!user) return;
     void loadProducts().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not load products."));
+    void loadSuppliers().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not load suppliers."));
     if (user.role === "ADMIN") void loadAudit().catch(() => undefined);
-  }, [user, loadProducts, loadAudit]);
+  }, [user, loadProducts, loadAudit, loadSuppliers]);
 
   async function login(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -87,7 +102,7 @@ export default function AdminPage() {
     setBusy(true);
     try {
       await fetch("/api/admin/auth/logout", { method: "POST" });
-      setUser(null); setProducts([]); setAudit([]);
+      setUser(null); setProducts([]); setAudit([]); setSuppliers([]); setOffers([]);
     } finally { setBusy(false); }
   }
 
@@ -110,6 +125,26 @@ export default function AdminPage() {
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not create product.");
     } finally { setBusy(false); }
+  }
+
+  async function createSupplier(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault(); setBusy(true); setError(""); setNotice("");
+    try {
+      const response = await fetch("/api/admin/suppliers", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: supplierForm.name, contactEmail: supplierForm.contactEmail || null, website: supplierForm.website || null }) });
+      const body = await readJson(response); if (!response.ok) throw new Error(String(body.error ?? "Could not create supplier."));
+      setSupplierForm({ name: "", contactEmail: "", website: "" }); setNotice("Supplier added."); await loadSuppliers();
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not create supplier."); } finally { setBusy(false); }
+  }
+
+  async function createOffer(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault(); setBusy(true); setError(""); setNotice("");
+    const unitCostMinor = Math.round(Number(offerForm.unitCost) * 100);
+    if (!Number.isSafeInteger(unitCostMinor) || unitCostMinor < 0) { setError("Enter a valid non-negative sourcing cost."); setBusy(false); return; }
+    try {
+      const response = await fetch("/api/admin/supplier-offers", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ productId: offerForm.productId, supplierId: offerForm.supplierId, supplierSku: offerForm.supplierSku, unitCostMinor: String(unitCostMinor), currency: offerForm.currency, estimatedLeadTimeDays: offerForm.lead === "" ? null : Number(offerForm.lead) }) });
+      const body = await readJson(response); if (!response.ok) throw new Error(String(body.error ?? "Could not save sourcing offer."));
+      setOfferForm({ productId: "", supplierId: "", supplierSku: "", unitCost: "", currency: "BDT", lead: "" }); setNotice("Sourcing offer saved."); await loadSuppliers();
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not save sourcing offer."); } finally { setBusy(false); }
   }
 
   async function changeStatus(product: Product, status: Product["status"]) {
@@ -164,6 +199,7 @@ export default function AdminPage() {
         </div>
         <nav className="admin-tabs" aria-label="Admin sections">
           <button className={tab === "products" ? "selected" : ""} onClick={() => setTab("products")}>Products</button>
+          <button className={tab === "suppliers" ? "selected" : ""} onClick={() => setTab("suppliers")}>Suppliers & sourcing</button>
           {user.role === "ADMIN" && <button className={tab === "audit" ? "selected" : ""} onClick={() => setTab("audit")}>Audit log</button>}
         </nav>
         {tab === "products" ? (
@@ -185,6 +221,35 @@ export default function AdminPage() {
                   <div className="admin-product-actions"><span className={`admin-status status-${product.status.toLowerCase()}`}>{product.status}</span><select aria-label={`Status for ${product.name}`} value={product.status} disabled={busy} onChange={(event) => void changeStatus(product, event.target.value as Product["status"])}><option value="DRAFT">Draft</option><option value="PUBLISHED">Published</option><option value="ARCHIVED">Archived</option></select></div>
                 </article>
               ))}
+            </section>
+          </section>
+        ) : tab === "suppliers" ? (
+          <section className="admin-sourcing">
+            <div className="admin-panel-grid">
+              <form className="admin-panel admin-create-form" onSubmit={createSupplier}>
+                <p className="admin-kicker">SUPPLIER DIRECTORY</p><h2>Add supplier</h2><p className="admin-muted">Store supplier contact details for internal sourcing.</p>
+                <label>Supplier name<input required maxLength={160} value={supplierForm.name} onChange={(event) => setSupplierForm({ ...supplierForm, name: event.target.value })} /></label>
+                <label>Contact email<input type="email" value={supplierForm.contactEmail} onChange={(event) => setSupplierForm({ ...supplierForm, contactEmail: event.target.value })} /></label>
+                <label>Website<input type="url" placeholder="https://" value={supplierForm.website} onChange={(event) => setSupplierForm({ ...supplierForm, website: event.target.value })} /></label>
+                <button className="admin-primary" disabled={busy}>{busy ? "Saving…" : "Add supplier"} <span>→</span></button>
+              </form>
+              <form className="admin-panel admin-create-form" onSubmit={createOffer}>
+                <p className="admin-kicker">PRIVATE SOURCING</p><h2>Add supplier offer</h2><p className="admin-muted">Supplier costs are visible only to authorized catalogue staff.</p>
+                <label>Product<select required value={offerForm.productId} onChange={(event) => setOfferForm({ ...offerForm, productId: event.target.value })}><option value="">Choose product</option>{products.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+                <label>Supplier<select required value={offerForm.supplierId} onChange={(event) => setOfferForm({ ...offerForm, supplierId: event.target.value })}><option value="">Choose active supplier</option>{suppliers.filter((item) => item.isActive).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+                <label>Supplier SKU<input required maxLength={120} value={offerForm.supplierSku} onChange={(event) => setOfferForm({ ...offerForm, supplierSku: event.target.value })} /></label>
+                <div className="admin-price-row"><label>Unit cost<input type="number" required min="0" step="0.01" value={offerForm.unitCost} onChange={(event) => setOfferForm({ ...offerForm, unitCost: event.target.value })} /></label><label>Currency<select value={offerForm.currency} onChange={(event) => setOfferForm({ ...offerForm, currency: event.target.value as "BDT" | "USD" })}><option value="BDT">BDT</option><option value="USD">USD</option></select></label></div>
+                <label>Estimated lead time (days)<input type="number" min="0" max="3650" step="1" value={offerForm.lead} onChange={(event) => setOfferForm({ ...offerForm, lead: event.target.value })} /></label>
+                <button className="admin-primary" disabled={busy || products.length === 0 || suppliers.every((item) => !item.isActive)}>{busy ? "Saving…" : "Save sourcing offer"} <span>→</span></button>
+              </form>
+            </div>
+            <section className="admin-panel">
+              <div className="admin-list-heading"><div><p className="admin-kicker">SUPPLIER DIRECTORY</p><h2>Suppliers ({suppliers.length})</h2></div><button onClick={() => void loadSuppliers()} disabled={busy}>Refresh ↻</button></div>
+              {suppliers.length === 0 ? <p className="admin-empty">No suppliers added yet.</p> : suppliers.map((supplier) => <article className="admin-product-row" key={supplier.id}><div className="admin-product-details"><strong>{supplier.name}</strong><small>{supplier.contactEmail ?? "No contact email"}{supplier.website ? ` · ${supplier.website}` : ""}</small></div><div className="admin-product-actions"><span className={`admin-status ${supplier.isActive ? "status-published" : "status-archived"}`}>{supplier.isActive ? "ACTIVE" : "INACTIVE"}</span><small>{supplier._count.offers} offers</small></div></article>)}
+            </section>
+            <section className="admin-panel">
+              <div className="admin-list-heading"><div><p className="admin-kicker">PRIVATE COST DATA</p><h2>Sourcing offers ({offers.length})</h2></div></div>
+              {offers.length === 0 ? <p className="admin-empty">No sourcing offers recorded yet.</p> : offers.map((offer) => <article className="admin-product-row" key={offer.id}><div className="admin-product-details"><strong>{offer.product.name}</strong><small>{offer.supplier.name} · SKU {offer.supplierSku}{offer.estimatedLeadTimeDays === null ? "" : ` · ${offer.estimatedLeadTimeDays} day lead time`}</small></div><div className="admin-product-actions"><strong className="admin-private-cost">{offer.currency} {(Number(offer.unitCostMinor) / 100).toFixed(2)}</strong></div></article>)}
             </section>
           </section>
         ) : (
