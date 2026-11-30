@@ -202,7 +202,7 @@ async function applyFailedPayment(request: NextRequest, payment: {
   merchantReference: string;
   transactionId: string;
   amountMinor: bigint;
-  attemptStatus: PaymentAttemptStatus.FAILED | PaymentAttemptStatus.CANCELLED;
+  attemptStatus: Extract<PaymentAttemptStatus, "FAILED" | "CANCELLED">;
 }) {
   try {
     return await prisma.$transaction(async (tx) => {
