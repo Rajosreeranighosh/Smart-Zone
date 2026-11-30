@@ -146,6 +146,32 @@ describe.skipIf(!databaseAvailable)("Stripe payment webhook PostgreSQL integrati
     expect(await prisma.paymentEvent.count({ where: { orderId: order.id } })).toBe(0);
   });
 
+
+  it("records signed Stripe payment failures and permits a fresh attempt", async () => {
+    process.env.STRIPE_WEBHOOK_SECRET = webhookSecret;
+    const { order, attempt } = await createPendingPayment();
+    const raw = JSON.stringify({
+      id: "evt_payment_failed_" + attempt.id,
+      type: "payment_intent.payment_failed",
+      data: { object: {
+        id: attempt.providerSessionId,
+        status: "requires_payment_method",
+        amount: 2599,
+        currency: "usd",
+        metadata: { orderId: order.id, merchantReference: attempt.merchantReference },
+      } },
+    });
+
+    const response = await stripeWebhook(webhookRequest(raw));
+    expect(response.status).toBe(200);
+    expect(await prisma.order.findUnique({ where: { id: order.id }, select: { paymentStatus: true } }))
+      .toMatchObject({ paymentStatus: PaymentStatus.FAILED });
+    expect(await prisma.paymentAttempt.findUnique({ where: { id: attempt.id }, select: { status: true } }))
+      .toMatchObject({ status: PaymentAttemptStatus.FAILED });
+    expect(await prisma.paymentEvent.count({ where: { orderId: order.id } })).toBe(1);
+    expect(await prisma.auditLog.count({ where: { entityType: "order", entityId: order.id, action: "payment.failed" } })).toBe(1);
+  });
+
   it("does not settle payments for cancelled orders", async () => {
     process.env.STRIPE_WEBHOOK_SECRET = webhookSecret;
     const { order, attempt } = await createPendingPayment(OrderStatus.CANCELLED);
