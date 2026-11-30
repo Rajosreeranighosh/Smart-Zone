@@ -7,6 +7,12 @@ import { NextRequest } from "next/server";
 import { prisma } from "@/app/lib/prisma";
 import { writeAuditLog } from "@/app/lib/audit-log";
 
+function requiredEnv(name: string): string {
+  const value = process.env[name]?.trim();
+  if (!value) throw new Error("Payment webhook is not configured.");
+  return value;
+}
+
 function parseMinorAmount(value: unknown): bigint | null {
   if (typeof value !== "string" && typeof value !== "number") return null;
   const normalized = String(value).trim();
