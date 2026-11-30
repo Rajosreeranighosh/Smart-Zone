@@ -12,11 +12,12 @@ export async function GET(request: NextRequest) {
   if (category.length > 80 || (category !== "All" && category.length === 0)) {
     return NextResponse.json({ error: "Category must be 80 characters or fewer." }, { status: 400 });
   }
+
   try {
-    const [data, categories] = await Promise.all([
-      listPublishedProducts({ q: query, category }),
-      listPublishedCategories(),
-    ]);
+    // Keep database reads sequential so a failed catalogue query cannot leave a
+    // second in-flight query producing an unhandled rejection during outages.
+    const data = await listPublishedProducts({ q: query, category });
+    const categories = await listPublishedCategories();
     return NextResponse.json(
       { data, count: data.length, categories, filters: { q: query, category } },
       { headers: { "Cache-Control": "public, max-age=60, stale-while-revalidate=300" } },
