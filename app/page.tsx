@@ -2,7 +2,6 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { categories } from "./lib/products";
 
 type PublicProduct = {
   id: string;
@@ -33,6 +32,7 @@ export default function HomePage() {
   const [cart, setCart] = useState(0);
   const [notice, setNotice] = useState("");
   const [products, setProducts] = useState<PublicProduct[]>([]);
+  const [categories, setCategories] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [retry, setRetry] = useState(0);
@@ -51,8 +51,9 @@ export default function HomePage() {
           headers: { Accept: "application/json" },
         });
         if (!response.ok) throw new Error("Catalogue request failed.");
-        const result = await response.json() as { data?: PublicProduct[] };
+        const result = await response.json() as { data?: PublicProduct[]; categories?: string[] };
         setProducts(Array.isArray(result.data) ? result.data : []);
+        setCategories(Array.isArray(result.categories) ? result.categories : []);
       } catch (error) {
         if (error instanceof Error && error.name === "AbortError") return;
         setLoadError("We couldn’t load the catalogue. Please try again.");
@@ -73,7 +74,7 @@ export default function HomePage() {
     <section className="hero"><div className="hero-copy"><p className="eyebrow"><span className="eyebrow-dot"/> THE WORLD, IN ONE PLACE</p><h1>Good finds.<br/><em>Great feelings.</em></h1><p className="hero-description">From everyday essentials to little things you didn’t know you needed. Find your next favourite at SMART ZONE.</p><a className="primary-button" href="#shop">Explore the collection <span>↗</span></a><div className="hero-proof"><div className="proof-avatars"><span>☺</span><span>✿</span><span>◉</span></div><p><strong>One destination.</strong><br/>Endless things to love.</p></div></div><div className="hero-art" aria-label="Shopping collection illustration"><div className="art-orbit orbit-one"/><div className="art-orbit orbit-two"/><div className="art-sun">✳</div><div className="card-main"><span>✦</span><strong>Find<br/>your<br/><i>happy.</i></strong><small>THE SMART WAY TO SHOP</small></div><div className="floating-item item-bag">🛍️</div><div className="floating-item item-spark">✧</div><div className="floating-item item-box">📦</div><div className="art-caption">A world of possibilities ↗</div></div></section>
     <section className="benefits" id="why-us"><div><span>✦</span><p><strong>Curated discoveries</strong><small>Something for every day</small></p></div><div><span>◎</span><p><strong>Shopping made simple</strong><small>Easy browsing, easy buying</small></p></div><div><span>↗</span><p><strong>Local & global</strong><small>Shopping across borders</small></p></div></section>
     <section className="shop-section" id="shop"><div className="section-heading"><div><p className="eyebrow">THE GOOD STUFF</p><h2>Little things. <em>Big joy.</em></h2><p className="section-subtitle">A few favourites to get you started. There’s plenty more to explore.</p></div><div className="search-wrap"><span>⌕</span><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search the store..." aria-label="Search products"/></div></div>
-    <div className="category-row" id="categories" aria-label="Filter by category">{categories.map(c=><button key={c} className={category===c?"category-chip active":"category-chip"} onClick={()=>setCategory(c)}>{c}</button>)}</div>
+    <div className="category-row" id="categories" aria-label="Filter by category">{["All", ...categories].map(c=><button key={c} className={category===c?"category-chip active":"category-chip"} onClick={()=>setCategory(c)}>{c}</button>)}</div>
     {loading && <div className="empty-state" role="status"><h3>Loading the collection…</h3></div>}
     {!loading && loadError && <div className="empty-state" role="alert"><h3>Catalogue unavailable</h3><p>{loadError}</p><button onClick={()=>setRetry(value=>value+1)}>Try again</button></div>}
     {!loading && !loadError && <div className="product-grid">{visible.map(p=><article className="product-card" key={p.id}><div className="product-art mint"><Link className="product-emoji" href={"/products/"+encodeURIComponent(p.slug)} aria-label={"View "+p.name}>{p.images[0] ? <img src={p.images[0].url} alt={p.images[0].altText || p.name} loading="lazy" style={{width:"100%",height:"100%",objectFit:"contain"}}/> : "✦"}</Link><button className="heart-button" aria-label={"Save "+p.name} onClick={()=>setNotice("Wishlist is coming soon.")}>♡</button></div><div className="product-info"><p className="product-category">{p.category}</p><h3><Link href={"/products/"+encodeURIComponent(p.slug)}>{p.name}</Link></h3><div className="product-bottom"><strong>{priceFor(p,market)}</strong><button aria-label={"Add "+p.name+" to cart"} onClick={()=>{setCart(n=>n+1);setNotice(p.name+" added to your preview cart.");}}>＋</button></div></div></article>)}</div>}
