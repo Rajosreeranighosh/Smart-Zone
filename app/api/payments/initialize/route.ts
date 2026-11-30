@@ -1,0 +1,117 @@
+import { CurrencyCode, PaymentAttemptStatus, PaymentProvider, Prisma } from "@prisma/client";
+import { NextRequest, NextResponse } from "next/server";
+import { prisma } from "@/app/lib/prisma";
+import { createProviderSession, newMerchantReference } from "@/app/lib/payment-providers";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+function error(message: string, status: number) {
+  return NextResponse.json({ error: message }, { status, headers: { "Cache-Control": "no-store" } });
+}
+
+export async function POST(request: NextRequest) {
+  const origin = request.headers.get("origin");
+  if (!origin || origin !== request.nextUrl.origin) return error("Invalid request origin.", 403);
+
+  const idempotencyKey = request.headers.get("idempotency-key")?.trim() ?? "";
+  if (idempotencyKey.length < 8 || idempotencyKey.length > 128) {
+    return error("A valid Idempotency-Key header is required.", 400);
+  }
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return error("Request body must be valid JSON.", 400);
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) return error("Invalid request body.", 400);
+  const input = body as { orderId?: unknown; provider?: unknown };
+  if (typeof input.orderId !== "string" || input.orderId.length < 1 || input.orderId.length > 128
+    || (input.provider !== "SSLCOMMERZ" && input.provider !== "STRIPE")) {
+    return error("A valid order ID and payment provider are required.", 400);
+  }
+
+  try {
+    const order = await prisma.order.findUnique({ where: { id: input.orderId } });
+    if (!order) return error("Order not found.", 404);
+    if (order.status === "CANCELLED") return error("Cancelled orders cannot be paid.", 409);
+    if (order.paymentStatus === "PAID") return error("This order is already paid.", 409);
+    if (order.paymentStatus === "REFUNDED") return error("This order has been refunded.", 409);
+
+    const provider = input.provider as PaymentProvider;
+    if ((provider === "SSLCOMMERZ" && order.currency !== CurrencyCode.BDT)
+      || (provider === "STRIPE" && order.currency !== CurrencyCode.USD)) {
+      return error("The selected payment provider does not support this order currency.", 400);
+    }
+
+    let attempt = await prisma.paymentAttempt.findUnique({ where: { idempotencyKey } });
+    if (attempt && (attempt.orderId !== order.id || attempt.provider !== provider)) {
+      return error("This idempotency key was already used for a different payment.", 409);
+    }
+
+    if (attempt?.status === PaymentAttemptStatus.PENDING) {
+      if (provider === PaymentProvider.SSLCOMMERZ && attempt.providerRedirectUrl) {
+        return NextResponse.json({ data: { provider, redirectUrl: attempt.providerRedirectUrl } }, {
+          headers: { "Cache-Control": "no-store" },
+        });
+      }
+      if (provider === PaymentProvider.STRIPE && attempt.providerSessionId) {
+        return error("This payment attempt is already initialized. Continue with its existing client session.", 409);
+      }
+    }
+    if (attempt && attempt.status !== PaymentAttemptStatus.CREATED) {
+      return error("This payment attempt cannot be reused. Start a new attempt with a new idempotency key.", 409);
+    }
+
+    if (!attempt) {
+      attempt = await prisma.paymentAttempt.create({
+        data: {
+          orderId: order.id,
+          provider,
+          status: PaymentAttemptStatus.CREATED,
+          amountMinor: order.totalMinor,
+          currency: order.currency,
+          merchantReference: newMerchantReference(),
+          idempotencyKey,
+        },
+      });
+    }
+
+    const session = await createProviderSession({
+      provider,
+      order,
+      merchantReference: attempt.merchantReference,
+      attemptId: attempt.id,
+      idempotencyKey,
+      requestOrigin: request.nextUrl.origin,
+    });
+
+    await prisma.paymentAttempt.update({
+      where: { id: attempt.id },
+      data: {
+        status: PaymentAttemptStatus.PENDING,
+        providerSessionId: session.providerSessionId,
+        providerRedirectUrl: session.redirectUrl || null,
+      },
+    });
+
+    return NextResponse.json({ data: {
+      provider,
+      redirectUrl: session.redirectUrl || undefined,
+      clientSecret: session.clientSecret,
+    } }, { headers: { "Cache-Control": "no-store" } });
+  } catch (cause) {
+    if (cause instanceof Prisma.PrismaClientKnownRequestError && cause.code === "P2002") {
+      return error("This payment request is already being processed. Retry with the same idempotency key.", 409);
+    }
+    const attemptKey = request.headers.get("idempotency-key")?.trim();
+    if (attemptKey) {
+      await prisma.paymentAttempt.updateMany({
+        where: { idempotencyKey: attemptKey, status: PaymentAttemptStatus.CREATED },
+        data: { status: PaymentAttemptStatus.FAILED },
+      }).catch(() => undefined);
+    }
+    return error("Payment initialization is temporarily unavailable. Retry with the same idempotency key.", 503);
+  }
+}
