@@ -26,7 +26,7 @@ SMART ZONE uses PostgreSQL with Prisma. The storefront catalogue API and product
    npx prisma migrate deploy
    ```
 
-6. Create the first administrator using the documented `ADMIN_EMAIL`, `ADMIN_NAME`, and `ADMIN_PASSWORD` environment variables and `npm run admin:create` (if running the script directly, use `node scripts/create-admin.mjs`).
+6. Create the first administrator by setting `ADMIN_EMAIL`, `ADMIN_NAME`, and `ADMIN_PASSWORD` in the deployment environment, then run `node scripts/create-admin.mjs`.
 
 The migration history starts with `20261130190000_init`, which creates the core users, sessions, products, prices, images, variants, inventory, suppliers, and supplier offers. The following migrations add login rate limiting and audit logs. Do not remove or reorder migrations after they have been applied to a shared database.
 
