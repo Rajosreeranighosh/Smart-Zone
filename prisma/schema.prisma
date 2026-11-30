@@ -48,6 +48,20 @@ enum PaymentStatus {
   REFUNDED
 }
 
+enum PaymentProvider {
+  SSLCOMMERZ
+  STRIPE
+}
+
+enum PaymentAttemptStatus {
+  CREATED
+  PENDING
+  SUCCEEDED
+  FAILED
+  CANCELLED
+  REFUNDED
+}
+
 model User {
   id           String   @id @default(cuid())
   email        String   @unique
@@ -226,6 +240,8 @@ model Order {
   updatedAt          DateTime      @updatedAt
 
   items OrderItem[]
+  paymentAttempts PaymentAttempt[]
+  paymentEvents PaymentEvent[]
 
   @@index([status, createdAt])
   @@index([paymentStatus, createdAt])
@@ -268,4 +284,39 @@ model AuditLog {
   @@index([actorId, createdAt])
   @@index([entityType, entityId, createdAt])
   @@index([action, createdAt])
+}
+
+model PaymentAttempt {
+  id                    String               @id @default(cuid())
+  orderId               String
+  provider              PaymentProvider
+  status                PaymentAttemptStatus @default(CREATED)
+  amountMinor           BigInt
+  currency              CurrencyCode
+  merchantReference     String               @unique
+  providerSessionId     String?
+  providerTransactionId String?
+  createdAt             DateTime             @default(now())
+  updatedAt             DateTime             @updatedAt
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@unique([provider, providerTransactionId])
+  @@index([orderId, createdAt])
+  @@index([provider, status, createdAt])
+}
+
+model PaymentEvent {
+  id              String          @id @default(cuid())
+  orderId         String
+  provider        PaymentProvider
+  providerEventId String
+  eventType       String
+  payloadSha256   String
+  processedAt     DateTime        @default(now())
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@unique([provider, providerEventId])
+  @@index([orderId, processedAt])
 }
