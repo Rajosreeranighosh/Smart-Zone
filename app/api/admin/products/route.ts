@@ -77,7 +77,7 @@ export async function POST(request: NextRequest) {
       action: "product.created",
       entityType: "product",
       entityId: product.id,
-      metadata: { slug: product.slug, category: product.name ? category : category },
+      metadata: { slug: product.slug, category },
     });
     return NextResponse.json({ data: product }, { status: 201, headers: { "Cache-Control": "no-store" } });
   } catch (error) {
