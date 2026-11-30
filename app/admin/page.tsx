@@ -33,6 +33,7 @@ export default function AdminPage() {
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [offers, setOffers] = useState<SupplierOffer[]>([]);
   const [supplierForm, setSupplierForm] = useState({ name: "", contactEmail: "", website: "" });
+  const [editingSupplier, setEditingSupplier] = useState<{ id: string; name: string; contactEmail: string; website: string } | null>(null);
   const [offerForm, setOfferForm] = useState({ productId: "", supplierId: "", supplierSku: "", unitCost: "", currency: "BDT" as "BDT" | "USD", lead: "" });
   const [notice, setNotice] = useState("");
   const [form, setForm] = useState({ name: "", slug: "", category: "Electronics", description: "", amount: "", currency: "BDT" as "BDT" | "USD" });
@@ -134,6 +135,38 @@ export default function AdminPage() {
       const body = await readJson(response); if (!response.ok) throw new Error(String(body.error ?? "Could not create supplier."));
       setSupplierForm({ name: "", contactEmail: "", website: "" }); setNotice("Supplier added."); await loadSuppliers();
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not create supplier."); } finally { setBusy(false); }
+  }
+
+  async function saveSupplier() {
+    if (!editingSupplier) return;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      const response = await fetch(`/api/admin/suppliers/${encodeURIComponent(editingSupplier.id)}`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: editingSupplier.name, contactEmail: editingSupplier.contactEmail || null, website: editingSupplier.website || null }),
+      });
+      const body = await readJson(response);
+      if (!response.ok) throw new Error(String(body.error ?? "Could not update supplier."));
+      setEditingSupplier(null); setNotice("Supplier details updated."); await loadSuppliers();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not update supplier.");
+    } finally { setBusy(false); }
+  }
+
+  async function toggleSupplier(supplier: Supplier) {
+    setBusy(true); setError(""); setNotice("");
+    try {
+      const response = await fetch(`/api/admin/suppliers/${encodeURIComponent(supplier.id)}`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ isActive: !supplier.isActive }),
+      });
+      const body = await readJson(response);
+      if (!response.ok) throw new Error(String(body.error ?? "Could not change supplier status."));
+      setNotice(supplier.isActive ? "Supplier deactivated. Existing sourcing history is preserved." : "Supplier activated.");
+      await loadSuppliers();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not change supplier status.");
+    } finally { setBusy(false); }
   }
 
   async function createOffer(event: FormEvent<HTMLFormElement>) {
@@ -245,7 +278,7 @@ export default function AdminPage() {
             </div>
             <section className="admin-panel">
               <div className="admin-list-heading"><div><p className="admin-kicker">SUPPLIER DIRECTORY</p><h2>Suppliers ({suppliers.length})</h2></div><button onClick={() => void loadSuppliers()} disabled={busy}>Refresh ↻</button></div>
-              {suppliers.length === 0 ? <p className="admin-empty">No suppliers added yet.</p> : suppliers.map((supplier) => <article className="admin-product-row" key={supplier.id}><div className="admin-product-details"><strong>{supplier.name}</strong><small>{supplier.contactEmail ?? "No contact email"}{supplier.website ? ` · ${supplier.website}` : ""}</small></div><div className="admin-product-actions"><span className={`admin-status ${supplier.isActive ? "status-published" : "status-archived"}`}>{supplier.isActive ? "ACTIVE" : "INACTIVE"}</span><small>{supplier._count.offers} offers</small></div></article>)}
+              {suppliers.length === 0 ? <p className="admin-empty">No suppliers added yet.</p> : suppliers.map((supplier) => <article className="admin-product-row" key={supplier.id}><div className="admin-product-details">{editingSupplier?.id === supplier.id ? <div className="admin-supplier-edit"><label>Name<input value={editingSupplier.name} maxLength={160} onChange={(event) => setEditingSupplier({ ...editingSupplier, name: event.target.value })} /></label><label>Email<input type="email" value={editingSupplier.contactEmail} onChange={(event) => setEditingSupplier({ ...editingSupplier, contactEmail: event.target.value })} /></label><label>Website<input type="url" value={editingSupplier.website} onChange={(event) => setEditingSupplier({ ...editingSupplier, website: event.target.value })} /></label><button onClick={() => void saveSupplier()} disabled={busy || !editingSupplier.name.trim()}>Save</button><button onClick={() => setEditingSupplier(null)} disabled={busy}>Cancel</button></div> : <><strong>{supplier.name}</strong><small>{supplier.contactEmail ?? "No contact email"}{supplier.website ? ` · ${supplier.website}` : ""}</small></>}</div><div className="admin-product-actions"><span className={`admin-status ${supplier.isActive ? "status-published" : "status-archived"}`}>{supplier.isActive ? "ACTIVE" : "INACTIVE"}</span><small>{supplier._count.offers} offers</small>{editingSupplier?.id !== supplier.id && <><button disabled={busy} onClick={() => setEditingSupplier({ id: supplier.id, name: supplier.name, contactEmail: supplier.contactEmail ?? "", website: supplier.website ?? "" })}>Edit</button><button disabled={busy} onClick={() => void toggleSupplier(supplier)}>{supplier.isActive ? "Deactivate" : "Activate"}</button></>}</div></article>)}
             </section>
             <section className="admin-panel">
               <div className="admin-list-heading"><div><p className="admin-kicker">PRIVATE COST DATA</p><h2>Sourcing offers ({offers.length})</h2></div></div>
