@@ -112,7 +112,9 @@ describe("admin sessions and authorization", () => {
 
   it("allows authorized roles and denies unauthorized roles", async () => {
     prismaMock.adminSession.findUnique.mockResolvedValue(activeSession());
-    const request = new NextRequest("https://shop.example/api/admin/products");
+    const request = new NextRequest("https://shop.example/api/admin/products", {
+      headers: { cookie: `${ADMIN_SESSION_COOKIE}=token-value` },
+    });
     const allowed = await requireAdminRole(request, [UserRole.ADMIN, UserRole.CATALOG_MANAGER]);
     expect(allowed.session?.user.role).toBe(UserRole.ADMIN);
     expect(allowed.response).toBeNull();
