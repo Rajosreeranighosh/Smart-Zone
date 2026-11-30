@@ -1,6 +1,7 @@
 import { CurrencyCode, Prisma } from "@prisma/client";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/app/lib/prisma";
+import { writeAuditLog } from "@/app/lib/audit-log";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -169,7 +170,7 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      return tx.order.create({
+      const createdOrder = await tx.order.create({
         data: {
           idempotencyKey,
           customerName: normalized.customerName,
@@ -191,6 +192,19 @@ export async function POST(request: NextRequest) {
         },
         include: { items: true },
       });
+      await writeAuditLog(request, {
+        action: "order.created",
+        entityType: "order",
+        entityId: createdOrder.id,
+        metadata: {
+          status: createdOrder.status,
+          paymentStatus: createdOrder.paymentStatus,
+          currency: createdOrder.currency,
+          totalMinor: createdOrder.totalMinor.toString(),
+          itemCount: createdOrder.items.length,
+        },
+      }, tx);
+      return createdOrder;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 
     return NextResponse.json({ data: {
