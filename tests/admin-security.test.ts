@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest, NextResponse } from "next/server";
 import { UserRole } from "@prisma/client";
+import { POST as loginPost } from "@/app/api/admin/auth/login/route";
+import { POST as logoutPost } from "@/app/api/admin/auth/logout/route";
 
 const prismaMock = vi.hoisted(() => ({
   adminSession: { findUnique: vi.fn(), create: vi.fn(), updateMany: vi.fn() },
