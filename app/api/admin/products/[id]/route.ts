@@ -50,17 +50,21 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
   if (Object.keys(data).length === 0)
     return NextResponse.json({ error: "No supported product fields supplied." }, { status: 400 });
 
-  const updated = await prisma.product.updateMany({ where: { id }, data });
-  if (updated.count === 0) return NextResponse.json({ error: "Product not found." }, { status: 404 });
-  const product = await prisma.product.findUnique({
-    where: { id }, select: { id: true, slug: true, name: true, category: true, status: true, updatedAt: true },
+  const product = await prisma.$transaction(async (tx) => {
+    const updated = await tx.product.updateMany({ where: { id }, data });
+    if (updated.count === 0) return null;
+    const current = await tx.product.findUnique({
+      where: { id }, select: { id: true, slug: true, name: true, category: true, status: true, updatedAt: true },
+    });
+    await writeAuditLog(request, {
+      actorId: auth.session!.user.id,
+      action: "product.updated",
+      entityType: "product",
+      entityId: id,
+      metadata: { changedFields: Object.keys(data) },
+    }, tx);
+    return current;
   });
-  await writeAuditLog(request, {
-    actorId: auth.session!.user.id,
-    action: "product.updated",
-    entityType: "product",
-    entityId: id,
-    metadata: { changedFields: Object.keys(data) },
-  });
+  if (!product) return NextResponse.json({ error: "Product not found." }, { status: 404 });
   return NextResponse.json({ data: product }, { headers: { "Cache-Control": "no-store" } });
 }
