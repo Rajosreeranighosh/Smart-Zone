@@ -61,6 +61,17 @@ model AdminSession {
   @@index([expiresAt, revokedAt])
 }
 
+model LoginRateLimit {
+  key             String   @id
+  windowStartedAt DateTime @map("window_started_at")
+  attempts        Int      @default(0)
+  blockedUntil    DateTime? @map("blocked_until")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  @@index([blockedUntil])
+  @@map("login_rate_limits")
+}
+
 model Product {
   id              String          @id @default(cuid())
   slug            String          @unique
