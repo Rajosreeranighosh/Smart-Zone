@@ -7,11 +7,15 @@ vi.mock("server-only", () => ({}));
 
 import { prisma } from "@/app/lib/prisma";
 import { POST as stripeWebhook } from "@/app/api/payments/webhooks/stripe/route";
+import { handleSslCommerzIpn } from "@/app/lib/payment-webhooks";
 
 const databaseAvailable = Boolean(process.env.DATABASE_URL);
 const orderIds: string[] = [];
 const attemptIds: string[] = [];
 const oldWebhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+const oldSslStoreId = process.env.SSLCOMMERZ_STORE_ID;
+const oldSslStorePassword = process.env.SSLCOMMERZ_STORE_PASSWORD;
+const oldSslMode = process.env.SSLCOMMERZ_MODE;
 const webhookSecret = "whsec_postgres_integration_test";
 
 afterAll(async () => {
@@ -23,6 +27,12 @@ afterAll(async () => {
   }
   if (oldWebhookSecret === undefined) delete process.env.STRIPE_WEBHOOK_SECRET;
   else process.env.STRIPE_WEBHOOK_SECRET = oldWebhookSecret;
+  if (oldSslStoreId === undefined) delete process.env.SSLCOMMERZ_STORE_ID;
+  else process.env.SSLCOMMERZ_STORE_ID = oldSslStoreId;
+  if (oldSslStorePassword === undefined) delete process.env.SSLCOMMERZ_STORE_PASSWORD;
+  else process.env.SSLCOMMERZ_STORE_PASSWORD = oldSslStorePassword;
+  if (oldSslMode === undefined) delete process.env.SSLCOMMERZ_MODE;
+  else process.env.SSLCOMMERZ_MODE = oldSslMode;
   await prisma.$disconnect();
 });
 
@@ -32,7 +42,11 @@ function sign(body: string) {
   return "t=" + timestamp + ",v1=" + digest;
 }
 
-async function createPendingPayment(orderStatus: OrderStatus = OrderStatus.PENDING) {
+async function createPendingPayment(
+  orderStatus: OrderStatus = OrderStatus.PENDING,
+  currency: CurrencyCode = CurrencyCode.USD,
+  provider: PaymentProvider = PaymentProvider.STRIPE,
+) {
   const suffix = Date.now() + "-" + Math.random().toString(36).slice(2);
   const order = await prisma.order.create({
     data: {
@@ -40,7 +54,7 @@ async function createPendingPayment(orderStatus: OrderStatus = OrderStatus.PENDI
       customerName: "Payment Integration",
       customerEmail: "payment-integration@example.test",
       customerPhone: "+8801700000000",
-      currency: CurrencyCode.USD,
+      currency,
       status: orderStatus,
       paymentStatus: PaymentStatus.PENDING,
       subtotalMinor: 2599n,
@@ -57,13 +71,13 @@ async function createPendingPayment(orderStatus: OrderStatus = OrderStatus.PENDI
   const attempt = await prisma.paymentAttempt.create({
     data: {
       orderId: order.id,
-      provider: PaymentProvider.STRIPE,
+      provider,
       status: PaymentAttemptStatus.PENDING,
       amountMinor: order.totalMinor,
       currency: CurrencyCode.USD,
       merchantReference,
       idempotencyKey: "payment-attempt-" + suffix,
-      providerSessionId: "pi_test_" + suffix,
+      providerSessionId: provider === PaymentProvider.STRIPE ? "pi_test_" + suffix : "ssl_test_" + suffix,
     },
   });
   attemptIds.push(attempt.id);
@@ -170,6 +184,123 @@ describe.skipIf(!databaseAvailable)("Stripe payment webhook PostgreSQL integrati
       .toMatchObject({ status: PaymentAttemptStatus.FAILED });
     expect(await prisma.paymentEvent.count({ where: { orderId: order.id } })).toBe(1);
     expect(await prisma.auditLog.count({ where: { entityType: "order", entityId: order.id, action: "payment.failed" } })).toBe(1);
+  });
+
+  it("allows a fresh Stripe attempt after a verified failure", async () => {
+    process.env.STRIPE_WEBHOOK_SECRET = webhookSecret;
+    const { order, attempt } = await createPendingPayment();
+    const raw = JSON.stringify({
+      id: "evt_payment_retry_" + attempt.id,
+      type: "payment_intent.payment_failed",
+      data: { object: {
+        id: attempt.providerSessionId,
+        status: "requires_payment_method",
+        amount: 2599,
+        currency: "usd",
+        metadata: { orderId: order.id, merchantReference: attempt.merchantReference },
+      } },
+    });
+
+    const response = await stripeWebhook(webhookRequest(raw));
+    expect(response.status).toBe(200);
+    const retry = await prisma.paymentAttempt.create({
+      data: {
+        orderId: order.id,
+        provider: PaymentProvider.STRIPE,
+        status: PaymentAttemptStatus.PENDING,
+        amountMinor: order.totalMinor,
+        currency: CurrencyCode.USD,
+        merchantReference: attempt.merchantReference + "-retry",
+        idempotencyKey: attempt.idempotencyKey + "-retry",
+        providerSessionId: attempt.providerSessionId + "_retry",
+      },
+    });
+    attemptIds.push(retry.id);
+    expect(await prisma.paymentAttempt.count({ where: { orderId: order.id } })).toBe(2);
+    expect(await prisma.order.findUnique({ where: { id: order.id }, select: { paymentStatus: true } }))
+      .toMatchObject({ paymentStatus: PaymentStatus.FAILED });
+  });
+
+  it("reconciles SSLCommerz sandbox validation and safely ignores a repeated IPN", async () => {
+    process.env.SSLCOMMERZ_MODE = "sandbox";
+    process.env.SSLCOMMERZ_STORE_ID = "sandbox-store";
+    process.env.SSLCOMMERZ_STORE_PASSWORD = "sandbox-password";
+    const { order, attempt } = await createPendingPayment(
+      OrderStatus.PENDING, CurrencyCode.BDT, PaymentProvider.SSLCOMMERZ,
+    );
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({
+      status: "VALID",
+      tran_id: attempt.merchantReference,
+      bank_tran_id: "ssl-bank-" + attempt.id,
+      amount: "25.99",
+      currency: "BDT",
+      risk_level: "0",
+    }), { status: 200, headers: { "Content-Type": "application/json" } }));
+
+    const body = new URLSearchParams({
+      val_id: "ssl-validation-" + attempt.id,
+      tran_id: attempt.merchantReference,
+      status: "VALID",
+    }).toString();
+    const makeRequest = () => new NextRequest("https://shop.example/api/payments/webhooks/sslcommerz", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body,
+    });
+
+    try {
+      const first = await handleSslCommerzIpn(makeRequest());
+      expect(first.status).toBe(200);
+      expect(await prisma.order.findUnique({ where: { id: order.id }, select: { paymentStatus: true } }))
+        .toMatchObject({ paymentStatus: PaymentStatus.PAID });
+      expect(await prisma.paymentEvent.count({ where: { orderId: order.id } })).toBe(1);
+
+      const replay = await handleSslCommerzIpn(makeRequest());
+      expect(replay.status).toBe(200);
+      expect(await prisma.paymentEvent.count({ where: { orderId: order.id } })).toBe(1);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("handles an expired Stripe checkout as a signed cancellation and permits retry", async () => {
+    process.env.STRIPE_WEBHOOK_SECRET = webhookSecret;
+    const { order, attempt } = await createPendingPayment();
+    const raw = JSON.stringify({
+      id: "evt_payment_expired_" + attempt.id,
+      type: "payment_intent.canceled",
+      data: { object: {
+        id: attempt.providerSessionId,
+        status: "canceled",
+        cancellation_reason: "abandoned",
+        amount: 2599,
+        currency: "usd",
+        metadata: { orderId: order.id, merchantReference: attempt.merchantReference },
+      } },
+    });
+
+    const response = await stripeWebhook(webhookRequest(raw));
+    expect(response.status).toBe(200);
+    expect(await prisma.paymentAttempt.findUnique({ where: { id: attempt.id }, select: { status: true } }))
+      .toMatchObject({ status: PaymentAttemptStatus.CANCELLED });
+    expect(await prisma.order.findUnique({ where: { id: order.id }, select: { paymentStatus: true } }))
+      .toMatchObject({ paymentStatus: PaymentStatus.FAILED });
+
+    const retry = await prisma.paymentAttempt.create({
+      data: {
+        orderId: order.id,
+        provider: PaymentProvider.STRIPE,
+        status: PaymentAttemptStatus.PENDING,
+        amountMinor: order.totalMinor,
+        currency: CurrencyCode.USD,
+        merchantReference: attempt.merchantReference + "-after-expiry",
+        idempotencyKey: attempt.idempotencyKey + "-after-expiry",
+        providerSessionId: attempt.providerSessionId + "_after_expiry",
+      },
+    });
+    attemptIds.push(retry.id);
+    expect(await prisma.paymentAttempt.count({ where: { orderId: order.id } })).toBe(2);
   });
 
   it("does not settle payments for cancelled orders", async () => {
