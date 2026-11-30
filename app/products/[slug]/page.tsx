@@ -1,10 +1,9 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { formatPrice, getProduct, products } from "../../lib/products";
+import { prisma } from "../../lib/prisma";
 
-export function generateStaticParams() {
-  return products.map((product) => ({ slug: product.slug }));
-}
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
 
 export default async function ProductDetailPage({
   params,
@@ -12,8 +11,23 @@ export default async function ProductDetailPage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
-  const product = getProduct(slug);
+  const product = await prisma.product.findFirst({
+    where: { slug, status: "PUBLISHED" },
+    select: {
+      slug: true, name: true, category: true, description: true,
+      prices: { orderBy: { currency: "asc" }, select: { currency: true, amount: true } },
+      images: { orderBy: { position: "asc" }, select: { id: true, url: true, altText: true } },
+    },
+  });
   if (!product) notFound();
+
+  const formatPrice = (currency: "BDT" | "USD") => {
+    const price = product.prices.find((item) => item.currency === currency);
+    if (!price) return "Price unavailable";
+    return new Intl.NumberFormat(currency === "BDT" ? "en-BD" : "en-US", {
+      style: "currency", currency, minimumFractionDigits: 2,
+    }).format(Number(price.amount) / 100);
+  };
 
   return (
     <main className="detail-page">
@@ -24,15 +38,15 @@ export default async function ProductDetailPage({
       </header>
       <div className="detail-breadcrumb"><Link href="/">Home</Link><span>/</span><Link href="/#categories">{product.category}</Link><span>/</span><strong>{product.name}</strong></div>
       <section className="product-detail">
-        <div className={"detail-art product-art "+product.tone}><span className="product-tag">{product.tag}</span><span className="detail-emoji" aria-hidden="true">{product.icon}</span></div>
+        <div className="detail-art product-art mint">
+          {product.images[0] ? <img src={product.images[0].url} alt={product.images[0].altText || product.name} style={{width:"100%",height:"100%",objectFit:"contain"}}/> : <span className="detail-emoji" aria-hidden="true">✦</span>}
+        </div>
         <div className="detail-copy">
           <p className="eyebrow">{product.category.toUpperCase()}</p>
           <h1>{product.name}</h1>
-          <p className="detail-price"><span>{formatPrice(product,"BD")}</span><small> · {formatPrice(product,"INTL")}</small></p>
+          <p className="detail-price"><span>{formatPrice("BDT")}</span><small> · {formatPrice("USD")}</small></p>
           <p className="detail-description">{product.description}</p>
-          <h2>Product highlights</h2>
-          <ul>{product.features.map((feature) => <li key={feature}>{feature}</li>)}</ul>
-          <div className="detail-notice">This is a catalogue preview. Product availability, final prices, shipping fees and checkout will be confirmed when the live store is connected.</div>
+          <div className="detail-notice">Availability, final prices, shipping fees and checkout will be confirmed when ordering is enabled.</div>
           <Link className="primary-button" href="/#shop">Back to shopping <span>↗</span></Link>
         </div>
       </section>
