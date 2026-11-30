@@ -231,7 +231,8 @@ describe.skipIf(!databaseAvailable)("PostgreSQL catalogue integration", () => {
     }), { params: Promise.resolve({ id: orderId }) });
     expect(response.status).toBe(409);
     expect(await prisma.order.findUnique({ where: { id: orderId }, select: { status: true } })).toMatchObject({ status: "PENDING" });
-    expect(await prisma.auditLog.count({ where: { entityType: "order", entityId: orderId } })).toBe(0);
+    expect(await prisma.auditLog.count({ where: { entityType: "order", entityId: orderId, action: "order.cancelled" } })).toBe(0);
+    expect(await prisma.auditLog.count({ where: { entityType: "order", entityId: orderId, action: "order.created" } })).toBe(1);
     expect(await prisma.inventoryRecord.findUnique({ where: { productId: product.id } })).toMatchObject({ quantityHeld: 0 });
   });
 
