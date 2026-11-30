@@ -94,6 +94,7 @@ export async function PATCH(request: NextRequest, context: Context) {
       });
       if (!order) return { kind: "not-found" as const };
       if (!transitions[order.status].includes(target)) return { kind: "invalid-transition" as const, current: order.status };
+      if (target === OrderStatus.CANCELLED && order.items.some(item => item.stockReserved === null)) return { kind: "reservation-review" as const };
       if (target === OrderStatus.CANCELLED && order.paymentStatus !== PaymentStatus.UNPAID && order.paymentStatus !== PaymentStatus.FAILED) {
         return { kind: "payment-review" as const };
       }
@@ -134,6 +135,7 @@ export async function PATCH(request: NextRequest, context: Context) {
 
     if (updated.kind === "not-found") return NextResponse.json({ error: "Order not found." }, { status: 404 });
     if (updated.kind === "invalid-transition") return NextResponse.json({ error: `Cannot move an order from ${updated.current} to ${target}.` }, { status: 409 });
+    if (updated.kind === "reservation-review") return NextResponse.json({ error: "This order predates reservation tracking. Reconcile its inventory before cancelling it." }, { status: 409 });
     if (updated.kind === "payment-review") return NextResponse.json({ error: "Orders with pending or confirmed payments require payment-provider reconciliation before cancellation." }, { status: 409 });
     if (updated.kind === "conflict") return NextResponse.json({ error: "Order changed concurrently. Refresh and try again." }, { status: 409 });
     return NextResponse.json({ data: { id, status: updated.status, paymentStatus: updated.paymentStatus } }, { headers: { "Cache-Control": "no-store" } });
