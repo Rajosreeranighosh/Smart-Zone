@@ -10,25 +10,34 @@ type AuditEvent = {
   metadata?: Prisma.InputJsonObject;
 };
 
-/**
- * Records security- and business-sensitive activity without storing credentials,
- * session tokens, payment data, or other secrets.
- */
-export async function writeAuditLog(request: NextRequest, event: AuditEvent) {
+type AuditWriter = Pick<Prisma.TransactionClient, "auditLog">;
+
+export function auditRequestContext(request: NextRequest) {
   const rawIp = request.headers.get("x-real-ip");
   const ipAddress = rawIp && rawIp.length <= 64 ? rawIp : null;
   const rawAgent = request.headers.get("user-agent");
   const userAgent = rawAgent ? rawAgent.slice(0, 512) : null;
+  return { ipAddress, userAgent };
+}
 
-  await prisma.auditLog.create({
+/**
+ * Records sensitive activity without storing credentials, session tokens,
+ * payment data, or full request bodies. Pass a transaction client when the
+ * audit record must commit atomically with the business operation.
+ */
+export async function writeAuditLog(
+  request: NextRequest,
+  event: AuditEvent,
+  writer: AuditWriter = prisma,
+) {
+  await writer.auditLog.create({
     data: {
       actorId: event.actorId ?? null,
       action: event.action,
       entityType: event.entityType,
       entityId: event.entityId ?? null,
       metadata: event.metadata,
-      ipAddress,
-      userAgent,
+      ...auditRequestContext(request),
     },
   });
 }
