@@ -46,6 +46,12 @@ Only ADMIN and CATALOG_MANAGER roles can access these endpoints:
 
 Supplier offers and supplier costs are deliberately excluded from API selections and responses. New products start as DRAFT; publishing is an explicit status change.
 
+## Audit logging
+
+Product creation and updates now write server-side `AuditLog` records containing the acting user, action, product ID, changed field names, timestamp, and limited request context (trusted `X-Real-IP` and a truncated user-agent). Passwords, session tokens, supplier costs, and full request bodies are not recorded. Audit rows remain after an administrator is deleted; the actor reference becomes null. The migration is `20261130210000_add_audit_logs`.
+
+Audit-log read UI/API, authentication-event coverage, retention policy, export, and alerting are not implemented yet. Restrict direct database access and backups because audit records can contain operational metadata.
+
 ## Production hardening still required
 
-Before exposing admin login publicly, add automated auth/authorization and rate-limit integration tests, security monitoring and alerting, and deployment-specific trusted-proxy validation. Configure HTTPS at the deployment edge and apply the new `login_rate_limits` table using the included SQL migration after the existing Prisma tables are provisioned (or sync the complete Prisma schema during initial development setup). The repository still has no complete baseline migration history, no production database has been provisioned, and this foundation has not been penetration-tested.
+Before exposing admin login publicly, complete audit coverage for login/logout and other sensitive actions, add security monitoring and alerting, and perform deployment-specific trusted-proxy validation. Automated unit tests cover the current authentication primitives and login/logout route behavior, but a production database integration test suite is still required. Configure HTTPS at the deployment edge and apply the new `login_rate_limits` table using the included SQL migration after the existing Prisma tables are provisioned (or sync the complete Prisma schema during initial development setup). The repository still has no complete baseline migration history, no production database has been provisioned, and this foundation has not been penetration-tested.
