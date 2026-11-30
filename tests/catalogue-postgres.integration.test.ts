@@ -234,4 +234,49 @@ describe.skipIf(!databaseAvailable)("PostgreSQL catalogue integration", () => {
     expect(await prisma.inventoryRecord.findUnique({ where: { productId: product.id } })).toMatchObject({ quantityHeld: 0 });
   });
 
+
+
+  it("enforces sequential fulfilment transitions and ignores client payment-status claims", async () => {
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const user = await prisma.user.create({ data: { email: `order-status-${suffix}@example.test`, name: "Order Admin", role: UserRole.ADMIN } });
+    createdUserIds.push(user.id);
+    const session = await createAdminSession(user.id);
+    const product = await prisma.product.create({
+      data: {
+        slug: `status-product-${suffix}`, name: "Status Workflow Product",
+        description: "Status transition test.", category: "Test", status: "PUBLISHED",
+        prices: { create: { currency: CurrencyCode.BDT, amount: 900n } },
+      },
+    });
+    createdProductIds.push(product.id);
+    const checkout = new NextRequest("https://shop.example/api/orders", {
+      method: "POST", headers: { origin: "https://shop.example", "content-type": "application/json", "idempotency-key": `status-order-${suffix}` },
+      body: JSON.stringify({
+        customerName: "Status Test", customerEmail: "status@example.test", customerPhone: "+8801700000000",
+        currency: "BDT", shippingAddress1: "3 Test Road", shippingCity: "Satkhira",
+        shippingCountry: "Bangladesh", items: [{ productId: product.id, quantity: 1 }],
+      }),
+    });
+    const checkoutResponse = await createOrder(checkout);
+    expect(checkoutResponse.status).toBe(201);
+    const orderId = (await checkoutResponse.json()).data.id as string;
+    createdOrderIds.push(orderId);
+    const request = (body: unknown) => new NextRequest(`https://shop.example/api/admin/orders/${orderId}`, {
+      method: "PATCH",
+      headers: { origin: "https://shop.example", cookie: `${ADMIN_SESSION_COOKIE}=${session.token}`, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+
+    const valid = await changeOrderStatus(request({ status: "CONFIRMED", paymentStatus: "PAID" }), { params: Promise.resolve({ id: orderId }) });
+    expect(valid.status).toBe(200);
+    expect((await valid.json()).data).toMatchObject({ status: "CONFIRMED", paymentStatus: "UNPAID" });
+    expect(await prisma.order.findUnique({ where: { id: orderId }, select: { status: true, paymentStatus: true } }))
+      .toMatchObject({ status: "CONFIRMED", paymentStatus: "UNPAID" });
+
+    const skipped = await changeOrderStatus(request({ status: "SHIPPED" }), { params: Promise.resolve({ id: orderId }) });
+    expect(skipped.status).toBe(409);
+    expect(await prisma.order.findUnique({ where: { id: orderId }, select: { status: true, paymentStatus: true } }))
+      .toMatchObject({ status: "CONFIRMED", paymentStatus: "UNPAID" });
+  });
+
 });
