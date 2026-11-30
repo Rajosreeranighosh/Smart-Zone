@@ -177,6 +177,7 @@ describe.skipIf(!databaseAvailable)("PostgreSQL catalogue integration", () => {
     expect(checkoutResponse.status).toBe(201);
     const orderId = (await checkoutResponse.json()).data.id as string;
     createdOrderIds.push(orderId);
+    expect(await prisma.auditLog.count({ where: { entityType: "order", entityId: orderId, action: "order.created" } })).toBe(1);
     expect(await prisma.orderItem.findFirst({ where: { orderId } })).toMatchObject({ stockReserved: true, quantity: 3 });
     expect(await prisma.inventoryRecord.findUnique({ where: { productId: product.id } })).toMatchObject({ quantityHeld: 3 });
 
