@@ -62,9 +62,10 @@ export async function createProviderSession(input: {
       throw new Error("SSLCOMMERZ_IPN_URL must use HTTPS.");
     }
     const mode = process.env.SSLCOMMERZ_MODE === "live" ? "live" : "sandbox";
-    const endpoint = mode === "live"
-      ? "https://securepay.sslcommerz.com/gwprocess/v4/api.php"
-      : "https://sandbox.sslcommerz.com/gwprocess/v4/api.php";
+    if (mode === "live") {
+      throw new Error("SSLCommerz live payments are disabled until verified IPN processing is deployed.");
+    }
+    const endpoint = "https://sandbox.sslcommerz.com/gwprocess/v4/api.php";
     const form = new URLSearchParams({
       store_id: storeId,
       store_passwd: storePassword,
@@ -108,6 +109,9 @@ export async function createProviderSession(input: {
 
   if (input.order.currency !== "USD") throw new Error("Stripe only supports USD orders.");
   const secret = requiredEnv("STRIPE_SECRET_KEY");
+  if (!secret.startsWith("sk_test_")) {
+    throw new Error("Stripe live payments are disabled until verified webhook processing is deployed.");
+  }
   if (input.order.totalMinor > BigInt(Number.MAX_SAFE_INTEGER)) {
     throw new Error("Order amount exceeds the supported payment limit.");
   }
