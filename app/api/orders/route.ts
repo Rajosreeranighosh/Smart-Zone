@@ -60,12 +60,16 @@ export async function POST(request: NextRequest) {
     return responseError("A valid Idempotency-Key header is required.", 400);
   }
 
-  let body: CheckoutBody;
+  let payload: unknown;
   try {
-    body = await request.json() as CheckoutBody;
+    payload = await request.json();
   } catch {
     return responseError("Request body must be valid JSON.", 400);
   }
+  if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
+    return responseError("Request body must be a JSON object.", 400);
+  }
+  const body = payload as CheckoutBody;
 
   if (!text(body.customerName, 120)
     || !text(body.customerEmail, 254)
