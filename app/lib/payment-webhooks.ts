@@ -195,6 +195,98 @@ export async function handleSslCommerzIpn(request: NextRequest) {
   return { status: 200, body: outcome === "duplicate" ? "Already processed." : "OK" };
 }
 
+async function applyFailedPayment(request: NextRequest, payment: {
+  providerEventId: string;
+  eventType: string;
+  payloadSha256: string;
+  merchantReference: string;
+  transactionId: string;
+  amountMinor: bigint;
+  attemptStatus: PaymentAttemptStatus.FAILED | PaymentAttemptStatus.CANCELLED;
+}) {
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const priorEvent = await tx.paymentEvent.findUnique({
+        where: { provider_providerEventId: {
+          provider: PaymentProvider.STRIPE,
+          providerEventId: payment.providerEventId,
+        } },
+        select: { id: true },
+      });
+      if (priorEvent) return "duplicate" as const;
+
+      const attempt = await tx.paymentAttempt.findUnique({
+        where: { merchantReference: payment.merchantReference },
+        include: { order: true },
+      });
+      if (!attempt || attempt.provider !== PaymentProvider.STRIPE
+        || attempt.status !== PaymentAttemptStatus.PENDING
+        || attempt.providerSessionId !== payment.transactionId
+        || attempt.amountMinor !== payment.amountMinor
+        || attempt.order.totalMinor !== payment.amountMinor
+        || attempt.currency !== CurrencyCode.USD
+        || attempt.order.currency !== CurrencyCode.USD
+        || attempt.order.status === "CANCELLED"
+        || attempt.order.paymentStatus !== PaymentStatus.PENDING) {
+        return "rejected" as const;
+      }
+
+      await tx.paymentEvent.create({
+        data: {
+          orderId: attempt.orderId,
+          provider: PaymentProvider.STRIPE,
+          providerEventId: payment.providerEventId,
+          eventType: payment.eventType,
+          payloadSha256: payment.payloadSha256,
+        },
+      });
+      const claimed = await tx.paymentAttempt.updateMany({
+        where: { id: attempt.id, status: PaymentAttemptStatus.PENDING },
+        data: { status: payment.attemptStatus },
+      });
+      if (claimed.count !== 1) throw new Error("Payment attempt changed during failure processing.");
+
+      const orderChanged = await tx.order.updateMany({
+        where: {
+          id: attempt.orderId,
+          status: { not: "CANCELLED" },
+          paymentStatus: PaymentStatus.PENDING,
+        },
+        data: { paymentStatus: PaymentStatus.FAILED },
+      });
+      if (orderChanged.count !== 1) throw new Error("Order changed during failure processing.");
+
+      await writeAuditLog(request, {
+        action: payment.attemptStatus === PaymentAttemptStatus.CANCELLED ? "payment.cancelled" : "payment.failed",
+        entityType: "order",
+        entityId: attempt.orderId,
+        metadata: {
+          paymentAttemptId: attempt.id,
+          provider: PaymentProvider.STRIPE,
+          providerEventId: payment.providerEventId,
+          paymentIntentId: payment.transactionId,
+          currency: CurrencyCode.USD,
+          amountMinor: payment.amountMinor.toString(),
+        },
+      }, tx);
+      return "applied" as const;
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+      const duplicate = await prisma.paymentEvent.findUnique({
+        where: { provider_providerEventId: {
+          provider: PaymentProvider.STRIPE,
+          providerEventId: payment.providerEventId,
+        } },
+        select: { id: true },
+      });
+      return duplicate ? "duplicate" as const : "rejected" as const;
+    }
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") return "rejected" as const;
+    throw error;
+  }
+}
+
 export async function handleStripeWebhook(request: NextRequest) {
   const rawBody = await request.text();
   if (rawBody.length > 256_000) return { status: 413, body: "Payload too large." };
@@ -211,21 +303,26 @@ export async function handleStripeWebhook(request: NextRequest) {
   if (!event || typeof event !== "object" || Array.isArray(event)) return { status: 400, body: "Invalid event payload." };
   const envelope = event as Record<string, unknown>;
   if (typeof envelope.id !== "string" || typeof envelope.type !== "string") return { status: 400, body: "Invalid event identity." };
-  if (envelope.type !== "payment_intent.succeeded") return { status: 200, body: "Ignored." };
+  const isSuccess = envelope.type === "payment_intent.succeeded";
+  const isFailure = envelope.type === "payment_intent.payment_failed";
+  const isCancelled = envelope.type === "payment_intent.canceled";
+  if (!isSuccess && !isFailure && !isCancelled) return { status: 200, body: "Ignored." };
   const data = envelope.data;
   if (!data || typeof data !== "object" || Array.isArray(data)) return { status: 400, body: "Invalid payment object." };
   const object = (data as Record<string, unknown>).object;
   if (!object || typeof object !== "object" || Array.isArray(object)) return { status: 400, body: "Invalid payment object." };
   const intent = object as Record<string, unknown>;
   const metadata = intent.metadata;
-  if (typeof intent.id !== "string" || typeof intent.amount_received !== "number"
-    || !Number.isSafeInteger(intent.amount_received) || typeof intent.currency !== "string"
+  const eventAmount = isSuccess ? intent.amount_received : intent.amount;
+  if (typeof intent.id !== "string" || typeof eventAmount !== "number"
+    || !Number.isSafeInteger(eventAmount) || typeof intent.currency !== "string"
     || !metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
     return { status: 400, body: "Invalid payment details." };
   }
   const meta = metadata as Record<string, unknown>;
+  const expectedStatus = isSuccess ? "succeeded" : isCancelled ? "canceled" : "requires_payment_method";
   if (typeof meta.merchantReference !== "string" || typeof meta.orderId !== "string"
-    || intent.status !== "succeeded" || intent.amount_received <= 0) {
+    || intent.status !== expectedStatus || eventAmount <= 0) {
     return { status: 400, body: "Payment details are incomplete." };
   }
   const attempt = await prisma.paymentAttempt.findUnique({
@@ -238,16 +335,24 @@ export async function handleStripeWebhook(request: NextRequest) {
     return { status: 400, body: "Payment does not match a local attempt." };
   }
 
-  const outcome = await applyVerifiedPayment(request, {
-    provider: PaymentProvider.STRIPE,
+  const eventDetails = {
     providerEventId: envelope.id,
     eventType: envelope.type,
     payloadSha256: createHash("sha256").update(rawBody).digest("hex"),
     merchantReference: meta.merchantReference,
     transactionId: intent.id,
-    amountMinor: BigInt(intent.amount_received),
-    currency: CurrencyCode.USD,
-  });
+    amountMinor: BigInt(eventAmount),
+  };
+  const outcome = isSuccess
+    ? await applyVerifiedPayment(request, {
+      provider: PaymentProvider.STRIPE,
+      ...eventDetails,
+      currency: CurrencyCode.USD,
+    })
+    : await applyFailedPayment(request, {
+      ...eventDetails,
+      attemptStatus: isCancelled ? PaymentAttemptStatus.CANCELLED : PaymentAttemptStatus.FAILED,
+    });
   if (outcome === "rejected") return { status: 409, body: "Payment does not match an active order." };
   return { status: 200, body: outcome === "duplicate" ? "Already processed." : "OK" };
 }
