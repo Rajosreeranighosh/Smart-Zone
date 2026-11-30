@@ -200,6 +200,7 @@ describe("admin login and logout route behavior", () => {
     prismaMock.user.findUnique.mockReset();
     prismaMock.adminSession.create.mockReset();
     prismaMock.adminSession.updateMany.mockReset();
+    prismaMock.$transaction.mockReset();
     prismaMock.loginRateLimit.findUnique.mockReset();
     prismaMock.loginRateLimit.deleteMany.mockReset();
     prismaMock.$queryRaw.mockReset();
@@ -248,6 +249,10 @@ describe("admin login and logout route behavior", () => {
     });
     prismaMock.loginRateLimit.deleteMany.mockResolvedValue({ count: 2 });
     prismaMock.adminSession.create.mockResolvedValue({});
+    prismaMock.$transaction.mockImplementation(async (callback) => callback({
+      adminSession: { create: prismaMock.adminSession.create },
+      auditLog: prismaMock.auditLog,
+    }));
     const url = "https://shop.example/api/admin/auth/login";
     const response = await loginPost(new NextRequest(url, {
       method: "POST",
