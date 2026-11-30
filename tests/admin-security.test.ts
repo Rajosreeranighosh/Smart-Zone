@@ -3,7 +3,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { UserRole } from "@prisma/client";
 
 const prismaMock = vi.hoisted(() => ({
-  adminSession: { findUnique: vi.fn() },
+  adminSession: { findUnique: vi.fn(), create: vi.fn(), updateMany: vi.fn() },
+  user: { findUnique: vi.fn() },
   loginRateLimit: { findUnique: vi.fn(), deleteMany: vi.fn() },
   $queryRaw: vi.fn(),
 }));
@@ -65,9 +66,7 @@ describe("admin sessions and authorization", () => {
   beforeEach(() => prismaMock.adminSession.findUnique.mockReset());
 
   it("creates a random session and stores only its token hash", async () => {
-    const created = vi.fn().mockResolvedValue({});
-    const original = prismaMock.adminSession;
-    (original as unknown as { create?: unknown }).create = created;
+    const created = prismaMock.adminSession.create.mockResolvedValue({});
     const result = await createAdminSession("user-1");
     expect(result.token).toHaveLength(43);
     expect(result.expiresAt.getTime()).toBeGreaterThan(Date.now());
@@ -186,5 +185,102 @@ describe("persistent login throttling", () => {
     prismaMock.loginRateLimit.deleteMany.mockResolvedValue({ count: 1 });
     await clearLoginFailures("hashed-key");
     expect(prismaMock.loginRateLimit.deleteMany).toHaveBeenCalledWith({ where: { key: "hashed-key" } });
+  });
+});
+
+describe("admin login and logout route behavior", () => {
+  beforeEach(() => {
+    prismaMock.user.findUnique.mockReset();
+    prismaMock.adminSession.create.mockReset();
+    prismaMock.adminSession.updateMany.mockReset();
+    prismaMock.loginRateLimit.findUnique.mockReset();
+    prismaMock.loginRateLimit.deleteMany.mockReset();
+    prismaMock.$queryRaw.mockReset();
+  });
+
+  it("returns 429 and Retry-After before checking credentials when blocked", async () => {
+    prismaMock.loginRateLimit.findUnique.mockResolvedValue({
+      blockedUntil: new Date(Date.now() + 30_000),
+    });
+    const url = "https://shop.example/api/admin/auth/login";
+    const request = new NextRequest(url, {
+      method: "POST",
+      headers: { origin: "https://shop.example", "content-type": "application/json" },
+      body: JSON.stringify({ email: "admin@example.com", password: "wrong" }),
+    });
+    const response = await loginPost(request);
+    expect(response.status).toBe(429);
+    expect(Number(response.headers.get("retry-after"))).toBeGreaterThan(0);
+    expect(prismaMock.user.findUnique).not.toHaveBeenCalled();
+  });
+
+  it("records a failed credential attempt and returns a generic 401", async () => {
+    prismaMock.loginRateLimit.findUnique.mockResolvedValue(null);
+    prismaMock.user.findUnique.mockResolvedValue(null);
+    prismaMock.$queryRaw.mockResolvedValue([{ attempts: 1, blocked_until: null }]);
+    const url = "https://shop.example/api/admin/auth/login";
+    const response = await loginPost(new NextRequest(url, {
+      method: "POST",
+      headers: { origin: "https://shop.example", "content-type": "application/json" },
+      body: JSON.stringify({ email: "nobody@example.com", password: "wrong" }),
+    }));
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ error: "Email or password is incorrect." });
+    expect(prismaMock.$queryRaw).toHaveBeenCalledOnce();
+    expect(prismaMock.adminSession.create).not.toHaveBeenCalled();
+  });
+
+  it("creates a session and clears failed attempts after valid credentials", async () => {
+    const passwordHash = await hashPassword("a-long-secure-test-password");
+    prismaMock.loginRateLimit.findUnique.mockResolvedValue(null);
+    prismaMock.user.findUnique.mockResolvedValue({
+      id: "user-1", passwordHash, isActive: true,
+    });
+    prismaMock.loginRateLimit.deleteMany.mockResolvedValue({ count: 2 });
+    prismaMock.adminSession.create.mockResolvedValue({});
+    const url = "https://shop.example/api/admin/auth/login";
+    const response = await loginPost(new NextRequest(url, {
+      method: "POST",
+      headers: { origin: "https://shop.example", "content-type": "application/json" },
+      body: JSON.stringify({ email: "ADMIN@example.com", password: "a-long-secure-test-password" }),
+    }));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("set-cookie")).toContain(ADMIN_SESSION_COOKIE);
+    expect(prismaMock.loginRateLimit.deleteMany).toHaveBeenCalledOnce();
+    expect(prismaMock.adminSession.create).toHaveBeenCalledOnce();
+  });
+
+  it("revokes the presented session on logout and clears the cookie", async () => {
+    prismaMock.adminSession.updateMany.mockResolvedValue({ count: 1 });
+    const url = "https://shop.example/api/admin/auth/logout";
+    const response = await logoutPost(new NextRequest(url, {
+      method: "POST",
+      headers: { origin: "https://shop.example", cookie: `${ADMIN_SESSION_COOKIE}=session-token` },
+    }));
+    expect(response.status).toBe(200);
+    expect(prismaMock.adminSession.updateMany).toHaveBeenCalledWith({
+      where: { tokenHash: hashSessionToken("session-token"), revokedAt: null },
+      data: { revokedAt: expect.any(Date) },
+    });
+    expect(response.headers.get("set-cookie")).toContain(ADMIN_SESSION_COOKIE);
+    expect(response.headers.get("set-cookie")).toContain("1970");
+  });
+
+  it("rejects cross-origin login and logout mutations", async () => {
+    const loginUrl = "https://shop.example/api/admin/auth/login";
+    const loginResponse = await loginPost(new NextRequest(loginUrl, {
+      method: "POST",
+      headers: { origin: "https://attacker.example", "content-type": "application/json" },
+      body: JSON.stringify({ email: "admin@example.com", password: "guess" }),
+    }));
+    expect(loginResponse.status).toBe(403);
+    const logoutUrl = "https://shop.example/api/admin/auth/logout";
+    const logoutResponse = await logoutPost(new NextRequest(logoutUrl, {
+      method: "POST",
+      headers: { origin: "https://attacker.example" },
+    }));
+    expect(logoutResponse.status).toBe(403);
+    expect(prismaMock.user.findUnique).not.toHaveBeenCalled();
+    expect(prismaMock.adminSession.updateMany).not.toHaveBeenCalled();
   });
 });
