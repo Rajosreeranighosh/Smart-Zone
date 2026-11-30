@@ -294,6 +294,8 @@ model PaymentAttempt {
   amountMinor           BigInt
   currency              CurrencyCode
   merchantReference     String               @unique
+  idempotencyKey        String               @unique
+  providerRedirectUrl   String?
   providerSessionId     String?
   providerTransactionId String?
   createdAt             DateTime             @default(now())
