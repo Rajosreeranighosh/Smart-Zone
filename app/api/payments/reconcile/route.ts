@@ -7,7 +7,9 @@ export const dynamic = "force-dynamic";
 
 function authorized(request: NextRequest): boolean {
   const expected = process.env.PAYMENT_RECONCILIATION_SECRET?.trim();
-  const supplied = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "").trim() ?? "";
+  const authorization = request.headers.get("authorization") ?? "";
+  const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
+  const supplied = match?.[1] ?? "";
   if (!expected || expected.length < 32 || !supplied) return false;
   const expectedDigest = createHash("sha256").update(expected).digest();
   const suppliedDigest = createHash("sha256").update(supplied).digest();
