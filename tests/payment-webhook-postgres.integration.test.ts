@@ -330,6 +330,15 @@ describe.skipIf(!databaseAvailable)("Stripe payment webhook PostgreSQL integrati
         .toMatchObject({ paymentStatus: PaymentStatus.PAID });
       expect(await prisma.paymentEvent.count({ where: { orderId: order.id } })).toBe(1);
       expect(await prisma.auditLog.count({ where: { entityType: "order", entityId: order.id, action: "payment.succeeded.reconciled" } })).toBe(1);
+      process.env.STRIPE_WEBHOOK_SECRET = webhookSecret;
+      const lateWebhook = await stripeWebhook(webhookRequest(stripeEvent({
+        eventId: "evt_after_reconcile_" + attempt.id,
+        orderId: order.id,
+        merchantReference: attempt.merchantReference,
+        intentId: attempt.providerSessionId!,
+      })));
+      expect(lateWebhook.status).toBe(200);
+      expect(await prisma.paymentEvent.count({ where: { orderId: order.id } })).toBe(2);
       expect(fetchSpy).toHaveBeenCalledTimes(1);
     } finally {
       fetchSpy.mockRestore();
@@ -362,6 +371,17 @@ describe.skipIf(!databaseAvailable)("Stripe payment webhook PostgreSQL integrati
         .toMatchObject({ status: PaymentAttemptStatus.CANCELLED });
       expect(await prisma.order.findUnique({ where: { id: order.id }, select: { paymentStatus: true } }))
         .toMatchObject({ paymentStatus: PaymentStatus.FAILED });
+      process.env.STRIPE_WEBHOOK_SECRET = webhookSecret;
+      const lateCancellation = JSON.stringify({
+        id: "evt_after_reconcile_cancel_" + attempt.id,
+        type: "payment_intent.canceled",
+        data: { object: {
+          id: attempt.providerSessionId, status: "canceled", amount: 2599, currency: "usd",
+          metadata: { orderId: order.id, merchantReference: attempt.merchantReference },
+        } },
+      });
+      expect((await stripeWebhook(webhookRequest(lateCancellation))).status).toBe(200);
+      expect(await prisma.paymentEvent.count({ where: { orderId: order.id } })).toBe(2);
     } finally {
       fetchSpy.mockRestore();
     }
