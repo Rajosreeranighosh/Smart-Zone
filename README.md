@@ -69,8 +69,8 @@ Webhook endpoints:
 - `POST /api/payments/webhooks/sslcommerz`: verifies the transaction with the
   SSLCommerz sandbox validation API before accepting it.
 - `POST /api/payments/webhooks/stripe`: verifies the raw request body against
-  the Stripe signature, enforces a five-minute timestamp tolerance, and only
-  processes `payment_intent.succeeded`.
+  the Stripe signature, enforces a five-minute timestamp tolerance, and handles
+  succeeded, failed and cancelled PaymentIntents with exact order/amount checks.
 
 A verified success updates the payment attempt, order payment status, unique
 provider event record and audit log in one database transaction. Duplicate
