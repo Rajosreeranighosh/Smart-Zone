@@ -48,6 +48,20 @@ async function applyVerifiedPayment(request: NextRequest, payment: VerifiedPayme
         where: { merchantReference: payment.merchantReference },
         include: { order: true },
       });
+      if (attempt && attempt.provider === payment.provider
+        && attempt.status === PaymentAttemptStatus.SUCCEEDED
+        && attempt.providerTransactionId === payment.transactionId
+        && attempt.amountMinor === payment.amountMinor
+        && attempt.currency === payment.currency
+        && attempt.order.totalMinor === payment.amountMinor
+        && attempt.order.currency === payment.currency) {
+        await tx.paymentEvent.create({ data: {
+          orderId: attempt.orderId, provider: payment.provider, providerEventId: payment.providerEventId,
+          eventType: payment.eventType, payloadSha256: payment.payloadSha256,
+        } });
+        return "duplicate" as const;
+      }
+
       if (!attempt || attempt.provider !== payment.provider
         || attempt.status !== PaymentAttemptStatus.PENDING
         || attempt.providerTransactionId !== null
@@ -219,6 +233,19 @@ async function applyFailedPayment(request: NextRequest, payment: {
         where: { merchantReference: payment.merchantReference },
         include: { order: true },
       });
+      if (attempt && attempt.provider === PaymentProvider.STRIPE
+        && attempt.status === payment.attemptStatus
+        && attempt.providerSessionId === payment.transactionId
+        && attempt.amountMinor === payment.amountMinor
+        && attempt.currency === CurrencyCode.USD
+        && attempt.order.totalMinor === payment.amountMinor) {
+        await tx.paymentEvent.create({ data: {
+          orderId: attempt.orderId, provider: PaymentProvider.STRIPE, providerEventId: payment.providerEventId,
+          eventType: payment.eventType, payloadSha256: payment.payloadSha256,
+        } });
+        return "duplicate" as const;
+      }
+
       if (!attempt || attempt.provider !== PaymentProvider.STRIPE
         || attempt.status !== PaymentAttemptStatus.PENDING
         || attempt.providerSessionId !== payment.transactionId
