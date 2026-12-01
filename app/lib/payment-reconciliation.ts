@@ -103,7 +103,9 @@ async function settleSucceeded(request: NextRequest, candidate: {
 async function settleCanceled(request: NextRequest, candidate: {
   id: string; orderId: string; providerSessionId: string; amountMinor: bigint;
 }, intent: StripeIntent) {
-  if (intent.id !== candidate.providerSessionId || intent.status !== "canceled") return "not_canceled" as const;
+  if (intent.id !== candidate.providerSessionId || intent.status !== "canceled"
+    || typeof intent.amount !== "number" || !Number.isSafeInteger(intent.amount)
+    || BigInt(intent.amount) !== candidate.amountMinor || intent.currency !== "usd") return "not_canceled" as const;
   const eventId = "reconcile_" + candidate.providerSessionId + "_canceled";
   const payloadSha256 = createHash("sha256").update(JSON.stringify(intent)).digest("hex");
   return prisma.$transaction(async (tx) => {
