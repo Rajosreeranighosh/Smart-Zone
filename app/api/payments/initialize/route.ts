@@ -121,6 +121,7 @@ export async function POST(request: NextRequest) {
           status: PaymentAttemptStatus.PENDING,
           providerSessionId: session.providerSessionId,
           providerRedirectUrl: session.redirectUrl || null,
+          expiresAt: new Date(Date.now() + 30 * 60 * 1000),
         },
       });
       await tx.order.update({
