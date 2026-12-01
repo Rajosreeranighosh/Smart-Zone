@@ -8,11 +8,13 @@ vi.mock("server-only", () => ({}));
 import { prisma } from "@/app/lib/prisma";
 import { POST as stripeWebhook } from "@/app/api/payments/webhooks/stripe/route";
 import { handleSslCommerzIpn } from "@/app/lib/payment-webhooks";
+import { reconcileExpiredPaymentAttempts } from "@/app/lib/payment-reconciliation";
 
 const databaseAvailable = Boolean(process.env.DATABASE_URL);
 const orderIds: string[] = [];
 const attemptIds: string[] = [];
 const oldWebhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+const oldStripeKey = process.env.STRIPE_SECRET_KEY;
 const oldSslStoreId = process.env.SSLCOMMERZ_STORE_ID;
 const oldSslStorePassword = process.env.SSLCOMMERZ_STORE_PASSWORD;
 const oldSslMode = process.env.SSLCOMMERZ_MODE;
@@ -25,6 +27,8 @@ afterAll(async () => {
     await prisma.auditLog.deleteMany({ where: { entityType: "order", entityId: { in: orderIds } } });
     await prisma.order.deleteMany({ where: { id: { in: orderIds } } });
   }
+  if (oldStripeKey === undefined) delete process.env.STRIPE_SECRET_KEY;
+  else process.env.STRIPE_SECRET_KEY = oldStripeKey;
   if (oldWebhookSecret === undefined) delete process.env.STRIPE_WEBHOOK_SECRET;
   else process.env.STRIPE_WEBHOOK_SECRET = oldWebhookSecret;
   if (oldSslStoreId === undefined) delete process.env.SSLCOMMERZ_STORE_ID;
@@ -301,6 +305,87 @@ describe.skipIf(!databaseAvailable)("Stripe payment webhook PostgreSQL integrati
     });
     attemptIds.push(retry.id);
     expect(await prisma.paymentAttempt.count({ where: { orderId: order.id } })).toBe(2);
+  });
+
+  it("reconciles an expired Stripe intent that already succeeded at the provider", async () => {
+    process.env.STRIPE_SECRET_KEY = "sk_test_reconciliation_integration";
+    const { order, attempt } = await createPendingPayment();
+    await prisma.paymentAttempt.update({
+      where: { id: attempt.id }, data: { expiresAt: new Date(Date.now() - 60_000) },
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({
+      id: attempt.providerSessionId,
+      status: "succeeded",
+      amount: 2599,
+      amount_received: 2599,
+      currency: "usd",
+      metadata: { orderId: order.id, merchantReference: attempt.merchantReference },
+    }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    try {
+      const result = await reconcileExpiredPaymentAttempts(new NextRequest("https://shop.example/api/payments/reconcile"));
+      expect(result.succeeded).toBe(1);
+      expect(await prisma.paymentAttempt.findUnique({ where: { id: attempt.id }, select: { status: true } }))
+        .toMatchObject({ status: PaymentAttemptStatus.SUCCEEDED });
+      expect(await prisma.order.findUnique({ where: { id: order.id }, select: { paymentStatus: true } }))
+        .toMatchObject({ paymentStatus: PaymentStatus.PAID });
+      expect(await prisma.paymentEvent.count({ where: { orderId: order.id } })).toBe(1);
+      expect(await prisma.auditLog.count({ where: { entityType: "order", entityId: order.id, action: "payment.succeeded.reconciled" })).toBe(1);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("cancels an expired Stripe intent only after Stripe confirms cancellation", async () => {
+    process.env.STRIPE_SECRET_KEY = "sk_test_reconciliation_integration";
+    const { order, attempt } = await createPendingPayment();
+    await prisma.paymentAttempt.update({
+      where: { id: attempt.id }, data: { expiresAt: new Date(Date.now() - 60_000) },
+    });
+    const intent = {
+      id: attempt.providerSessionId,
+      amount: 2599,
+      currency: "usd",
+      metadata: { orderId: order.id, merchantReference: attempt.merchantReference },
+    };
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const isCancel = String(input).endsWith("/cancel") && init?.method === "POST";
+      return new Response(JSON.stringify({ ...intent, status: isCancel ? "canceled" : "requires_payment_method" }), {
+        status: 200, headers: { "Content-Type": "application/json" },
+      });
+    });
+    try {
+      const result = await reconcileExpiredPaymentAttempts(new NextRequest("https://shop.example/api/payments/reconcile"));
+      expect(result.cancelled).toBe(1);
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      expect(await prisma.paymentAttempt.findUnique({ where: { id: attempt.id }, select: { status: true } }))
+        .toMatchObject({ status: PaymentAttemptStatus.CANCELLED });
+      expect(await prisma.order.findUnique({ where: { id: order.id }, select: { paymentStatus: true } }))
+        .toMatchObject({ paymentStatus: PaymentStatus.FAILED });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("keeps expired SSLCommerz attempts pending until verified IPN or manual review", async () => {
+    const { order, attempt } = await createPendingPayment(
+      OrderStatus.PENDING, CurrencyCode.BDT, PaymentProvider.SSLCOMMERZ,
+    );
+    await prisma.paymentAttempt.update({
+      where: { id: attempt.id }, data: { expiresAt: new Date(Date.now() - 60_000) },
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      const result = await reconcileExpiredPaymentAttempts(new NextRequest("https://shop.example/api/payments/reconcile"));
+      expect(result.skipped).toBe(1);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(await prisma.paymentAttempt.findUnique({ where: { id: attempt.id }, select: { status: true } }))
+        .toMatchObject({ status: PaymentAttemptStatus.PENDING });
+      expect(await prisma.order.findUnique({ where: { id: order.id }, select: { paymentStatus: true } }))
+        .toMatchObject({ paymentStatus: PaymentStatus.PENDING });
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   it("does not settle payments for cancelled orders", async () => {
