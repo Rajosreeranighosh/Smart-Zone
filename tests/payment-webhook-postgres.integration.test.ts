@@ -329,7 +329,7 @@ describe.skipIf(!databaseAvailable)("Stripe payment webhook PostgreSQL integrati
       expect(await prisma.order.findUnique({ where: { id: order.id }, select: { paymentStatus: true } }))
         .toMatchObject({ paymentStatus: PaymentStatus.PAID });
       expect(await prisma.paymentEvent.count({ where: { orderId: order.id } })).toBe(1);
-      expect(await prisma.auditLog.count({ where: { entityType: "order", entityId: order.id, action: "payment.succeeded.reconciled" })).toBe(1);
+      expect(await prisma.auditLog.count({ where: { entityType: "order", entityId: order.id, action: "payment.succeeded.reconciled" } })).toBe(1);
       expect(fetchSpy).toHaveBeenCalledTimes(1);
     } finally {
       fetchSpy.mockRestore();
