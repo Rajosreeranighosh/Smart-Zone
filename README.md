@@ -78,6 +78,27 @@ provider events are acknowledged without applying the payment twice. Cancelled
 orders and amount, currency, merchant-reference or transaction mismatches are
 rejected. Browser return URLs never mark an order as paid.
 
+## Payment expiry and reconciliation
+
+New payment attempts receive a 30-minute expiry timestamp. A scheduler can call
+`POST /api/payments/reconcile` every five minutes using the
+`Authorization: Bearer <PAYMENT_RECONCILIATION_SECRET>` header. Keep the
+reconciliation secret in the deployment secret manager; never expose it to the
+browser or commit it.
+
+For expired Stripe test-mode intents, reconciliation retrieves the intent
+directly from Stripe. A provider-confirmed success is recorded atomically as
+paid. A cancellable intent is cancelled at Stripe first and is only marked
+cancelled locally after Stripe confirms the cancelled state. Processing,
+unknown, and mismatched provider states remain unresolved for a later retry.
+The endpoint processes at most 50 expired attempts per call.
+
+Expired SSLCommerz attempts are deliberately left pending and reported as
+skipped: this integration does not yet have a safe provider-side cancellation
+or status lookup flow for those sessions. Resolve them through a validated
+SSLCommerz IPN or manual provider review; do not manually mark them failed
+merely because the local checkout timer elapsed.
+
 **Live payments are intentionally disabled.** Do not switch provider credentials
 to live mode or accept real payments until live-mode validation, provider
 account configuration, and production integration tests have been completed.
