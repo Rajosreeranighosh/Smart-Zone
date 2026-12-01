@@ -27,7 +27,6 @@ async function stripeRequest(intentId: string, cancel = false): Promise<StripeIn
   const endpoint = "https://api.stripe.com/v1/payment_intents/" + encodeURIComponent(intentId) + (cancel ? "/cancel" : "");
   const response = await fetch(endpoint, {
     method: cancel ? "POST" : "GET",
-    method,
     headers: { Authorization: "Bearer " + stripeSecret() },
     cache: "no-store",
     signal: AbortSignal.timeout(15_000),
