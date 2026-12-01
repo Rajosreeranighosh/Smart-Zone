@@ -298,6 +298,7 @@ model PaymentAttempt {
   providerRedirectUrl   String?
   providerSessionId     String?
   providerTransactionId String?
+  expiresAt             DateTime?
   createdAt             DateTime             @default(now())
   updatedAt             DateTime             @updatedAt
 
@@ -306,6 +307,7 @@ model PaymentAttempt {
   @@unique([provider, providerTransactionId])
   @@index([orderId, createdAt])
   @@index([provider, status, createdAt])
+  @@index([status, expiresAt])
 }
 
 model PaymentEvent {
