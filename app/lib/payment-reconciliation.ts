@@ -23,8 +23,10 @@ function stripeSecret(): string {
   return secret;
 }
 
-async function stripeRequest(path: string, method: "GET" | "POST" = "GET"): Promise<StripeIntent> {
-  const response = await fetch("https://api.stripe.com/v1/payment_intents/" + encodeURIComponent(path), {
+async function stripeRequest(intentId: string, cancel = false): Promise<StripeIntent> {
+  const endpoint = "https://api.stripe.com/v1/payment_intents/" + encodeURIComponent(intentId) + (cancel ? "/cancel" : "");
+  const response = await fetch(endpoint, {
+    method: cancel ? "POST" : "GET",
     method,
     headers: { Authorization: "Bearer " + stripeSecret() },
     cache: "no-store",
@@ -70,6 +72,7 @@ async function settleSucceeded(request: NextRequest, candidate: {
       || !attempt.expiresAt || attempt.expiresAt > new Date()
       || attempt.providerSessionId !== candidate.providerSessionId
       || attempt.amountMinor !== candidate.amountMinor
+      || attempt.providerTransactionId !== null
       || attempt.order.paymentStatus === PaymentStatus.PAID
       || attempt.order.paymentStatus === PaymentStatus.REFUNDED
       || attempt.order.status === "CANCELLED") return "stale" as const;
@@ -110,10 +113,12 @@ async function settleCanceled(request: NextRequest, candidate: {
       select: { id: true },
     });
     if (existing) return "duplicate" as const;
-    const attempt = await tx.paymentAttempt.findUnique({ where: { id: candidate.id } });
+    const attempt = await tx.paymentAttempt.findUnique({ where: { id: candidate.id }, include: { order: true } });
     if (!attempt || attempt.status !== PaymentAttemptStatus.PENDING
       || !attempt.expiresAt || attempt.expiresAt > new Date()
-      || attempt.providerSessionId !== candidate.providerSessionId) return "stale" as const;
+      || attempt.providerSessionId !== candidate.providerSessionId
+      || attempt.order.status === "CANCELLED"
+      || attempt.order.paymentStatus !== PaymentStatus.PENDING) return "stale" as const;
     await tx.paymentEvent.create({ data: {
       orderId: attempt.orderId, provider: PaymentProvider.STRIPE, providerEventId: eventId,
       eventType: "payment_intent.canceled.reconciled", payloadSha256,
@@ -176,7 +181,7 @@ export async function reconcileExpiredPaymentAttempts(request: NextRequest) {
         continue;
       }
       if (["requires_payment_method", "requires_confirmation", "requires_action", "requires_capture"].includes(String(intent.status))) {
-        intent = await stripeRequest(candidate.providerSessionId + "/cancel", "POST");
+        intent = await stripeRequest(candidate.providerSessionId, true);
         const result = await settleCanceled(request, candidate as typeof candidate & { providerSessionId: string }, intent);
         if (result === "cancelled") counts.cancelled++;
         else counts.pending++;
