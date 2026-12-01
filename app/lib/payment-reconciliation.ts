@@ -144,14 +144,22 @@ async function settleCanceled(request: NextRequest, candidate: {
 
 export async function reconcileExpiredPaymentAttempts(request: NextRequest) {
   const now = new Date();
-  const candidates = await prisma.paymentAttempt.findMany({
-    where: { status: PaymentAttemptStatus.PENDING, expiresAt: { lte: now } },
-    orderBy: { expiresAt: "asc" },
-    take: 50,
-    select: { id: true, orderId: true, provider: true, merchantReference: true,
-      providerSessionId: true, amountMinor: true, currency: true },
-  });
-  const counts = { examined: candidates.length, succeeded: 0, cancelled: 0, pending: 0, skipped: 0, failed: 0 };
+  const [candidates, sslCommerzExpiredCount] = await Promise.all([
+    prisma.paymentAttempt.findMany({
+      where: { provider: PaymentProvider.STRIPE, status: PaymentAttemptStatus.PENDING, expiresAt: { lte: now } },
+      orderBy: { expiresAt: "asc" },
+      take: 50,
+      select: { id: true, orderId: true, provider: true, merchantReference: true,
+        providerSessionId: true, amountMinor: true, currency: true },
+    }),
+    prisma.paymentAttempt.count({
+      where: { provider: PaymentProvider.SSLCOMMERZ, status: PaymentAttemptStatus.PENDING, expiresAt: { lte: now } },
+    }),
+  ]);
+  const counts = {
+    examined: candidates.length + sslCommerzExpiredCount,
+    succeeded: 0, cancelled: 0, pending: 0, skipped: sslCommerzExpiredCount, failed: 0,
+  };
 
   for (const candidate of candidates) {
     if (candidate.provider !== PaymentProvider.STRIPE || !candidate.providerSessionId) {
