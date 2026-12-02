@@ -44,6 +44,123 @@ function metadataOf(intent: StripeIntent): Record<string, unknown> | null {
     : null;
 }
 
+type SslCommerzTransaction = {
+  status?: unknown; tran_id?: unknown; val_id?: unknown; amount?: unknown;
+  currency?: unknown; bank_tran_id?: unknown; risk_level?: unknown;
+};
+
+function sslCommerzCredentials() {
+  if (process.env.SSLCOMMERZ_MODE === "live") throw new Error("Live SSLCommerz reconciliation is disabled.");
+  const storeId = process.env.SSLCOMMERZ_STORE_ID?.trim();
+  const storePassword = process.env.SSLCOMMERZ_STORE_PASSWORD?.trim();
+  if (!storeId || !storePassword) throw new Error("SSLCommerz sandbox credentials are not configured.");
+  return { storeId, storePassword };
+}
+
+async function sslCommerzGet(parameters: URLSearchParams): Promise<Record<string, unknown>> {
+  const response = await fetch(
+    "https://sandbox.sslcommerz.com/validator/api/merchantTransIDvalidationAPI.php?" + parameters.toString(),
+    { method: "GET", cache: "no-store", signal: AbortSignal.timeout(15_000) },
+  );
+  const body: unknown = await response.json().catch(() => null);
+  if (!response.ok || !body || typeof body !== "object" || Array.isArray(body)) {
+    throw new Error("SSLCommerz transaction query failed.");
+  }
+  return body as Record<string, unknown>;
+}
+
+function sslAmountMinor(value: unknown): bigint | null {
+  if (typeof value !== "string" && typeof value !== "number") return null;
+  const match = /^(0|[1-9]\d*)(?:\.(\d{1,2}))?$/.exec(String(value).trim());
+  if (!match) return null;
+  return BigInt(match[1]) * 100n + BigInt((match[2] ?? "").padEnd(2, "0") || "0");
+}
+
+async function settleSslCommerzSucceeded(request: NextRequest, candidate: {
+  id: string; orderId: string; merchantReference: string; amountMinor: bigint; currency: CurrencyCode;
+}, verified: SslCommerzTransaction) {
+  if (verified.tran_id !== candidate.merchantReference
+    || typeof verified.val_id !== "string" || !verified.val_id
+    || typeof verified.bank_tran_id !== "string" || !verified.bank_tran_id
+    || !["VALID", "VALIDATED"].includes(String(verified.status))
+    || sslAmountMinor(verified.amount) !== candidate.amountMinor
+    || verified.currency !== "BDT" || candidate.currency !== CurrencyCode.BDT
+    || verified.risk_level === "1" || verified.risk_level === 1) return "mismatch" as const;
+
+  const eventId = "ssl-" + verified.val_id;
+  const payloadSha256 = createHash("sha256").update(JSON.stringify(verified)).digest("hex");
+  return prisma.$transaction(async (tx) => {
+    const existing = await tx.paymentEvent.findUnique({
+      where: { provider_providerEventId: { provider: PaymentProvider.SSLCOMMERZ, providerEventId: eventId } },
+      select: { id: true },
+    });
+    if (existing) return "duplicate" as const;
+    const attempt = await tx.paymentAttempt.findUnique({ where: { id: candidate.id }, include: { order: true } });
+    if (!attempt || attempt.provider !== PaymentProvider.SSLCOMMERZ
+      || attempt.status !== PaymentAttemptStatus.PENDING
+      || !attempt.expiresAt || attempt.expiresAt > new Date()
+      || attempt.merchantReference !== candidate.merchantReference
+      || attempt.amountMinor !== candidate.amountMinor || attempt.currency !== CurrencyCode.BDT
+      || attempt.providerTransactionId !== null
+      || attempt.order.totalMinor !== candidate.amountMinor || attempt.order.currency !== CurrencyCode.BDT
+      || attempt.order.status === "CANCELLED"
+      || ![PaymentStatus.UNPAID, PaymentStatus.PENDING, PaymentStatus.FAILED].includes(attempt.order.paymentStatus)) {
+      return "stale" as const;
+    }
+    await tx.paymentEvent.create({ data: {
+      orderId: attempt.orderId, provider: PaymentProvider.SSLCOMMERZ, providerEventId: eventId,
+      eventType: "transaction.reconciled", payloadSha256,
+    } });
+    const claimed = await tx.paymentAttempt.updateMany({
+      where: { id: attempt.id, status: PaymentAttemptStatus.PENDING, providerTransactionId: null },
+      data: { status: PaymentAttemptStatus.SUCCEEDED, providerTransactionId: verified.bank_tran_id },
+    });
+    if (claimed.count !== 1) throw new Error("SSLCommerz attempt changed during reconciliation.");
+    const orderChanged = await tx.order.updateMany({
+      where: { id: attempt.orderId, status: { not: "CANCELLED" },
+        paymentStatus: { in: [PaymentStatus.UNPAID, PaymentStatus.PENDING, PaymentStatus.FAILED] } },
+      data: { paymentStatus: PaymentStatus.PAID },
+    });
+    if (orderChanged.count !== 1) throw new Error("Order changed during SSLCommerz reconciliation.");
+    await writeAuditLog(request, {
+      action: "payment.succeeded.reconciled", entityType: "order", entityId: attempt.orderId,
+      metadata: { paymentAttemptId: attempt.id, provider: PaymentProvider.SSLCOMMERZ,
+        validationId: verified.val_id, bankTransactionId: verified.bank_tran_id,
+        amountMinor: candidate.amountMinor.toString(), currency: "BDT" },
+    }, tx);
+    return "succeeded" as const;
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+}
+
+async function reconcileSslCommerzAttempt(request: NextRequest, candidate: {
+  id: string; orderId: string; merchantReference: string; amountMinor: bigint; currency: CurrencyCode;
+}) {
+  if (candidate.currency !== CurrencyCode.BDT) return "mismatch" as const;
+  const { storeId, storePassword } = sslCommerzCredentials();
+  const query = new URLSearchParams({
+    tran_id: candidate.merchantReference, store_id: storeId, store_passwd: storePassword, v: "1", format: "json",
+  });
+  const result = await sslCommerzGet(query);
+  if (result.APIConnect !== "DONE" || !Array.isArray(result.element)) return "unavailable" as const;
+  const matching = (result.element as SslCommerzTransaction[])
+    .filter((item) => item && item.tran_id === candidate.merchantReference);
+  const successful = matching.filter((item) => ["VALID", "VALIDATED"].includes(String(item.status)));
+  const uniqueSuccessful = [...new Map(successful.filter((item) => typeof item.val_id === "string")
+    .map((item) => [String(item.val_id), item])).values()];
+  if (uniqueSuccessful.length === 0) return matching.some((item) => item.status === "PENDING") ? "pending" as const : "not_paid" as const;
+  if (uniqueSuccessful.length !== 1) return "ambiguous" as const;
+  const transaction = uniqueSuccessful[0];
+  if (sslAmountMinor(transaction.amount) !== candidate.amountMinor || transaction.currency !== "BDT"
+    || transaction.risk_level === "1" || transaction.risk_level === 1
+    || typeof transaction.val_id !== "string" || !transaction.val_id) return "mismatch" as const;
+  const validationParameters = new URLSearchParams({
+    val_id: transaction.val_id, store_id: storeId, store_passwd: storePassword, v: "1", format: "json",
+  });
+  const verified = await sslCommerzGet(validationParameters) as SslCommerzTransaction;
+  if (verified.val_id !== transaction.val_id) return "mismatch" as const;
+  return settleSslCommerzSucceeded(request, candidate, verified);
+}
+
 async function settleSucceeded(request: NextRequest, candidate: {
   id: string; orderId: string; merchantReference: string; providerSessionId: string;
   amountMinor: bigint; currency: CurrencyCode;
@@ -144,27 +261,27 @@ async function settleCanceled(request: NextRequest, candidate: {
 
 export async function reconcileExpiredPaymentAttempts(request: NextRequest) {
   const now = new Date();
-  const [candidates, sslCommerzExpiredCount] = await Promise.all([
+  const [stripeCandidates, sslCommerzCandidates] = await Promise.all([
     prisma.paymentAttempt.findMany({
       where: { provider: PaymentProvider.STRIPE, status: PaymentAttemptStatus.PENDING, expiresAt: { lte: now } },
-      orderBy: { expiresAt: "asc" },
-      take: 50,
+      orderBy: { expiresAt: "asc" }, take: 25,
       select: { id: true, orderId: true, provider: true, merchantReference: true,
         providerSessionId: true, amountMinor: true, currency: true },
     }),
-    prisma.paymentAttempt.count({
+    prisma.paymentAttempt.findMany({
       where: { provider: PaymentProvider.SSLCOMMERZ, status: PaymentAttemptStatus.PENDING, expiresAt: { lte: now } },
+      orderBy: { expiresAt: "asc" }, take: 25,
+      select: { id: true, orderId: true, provider: true, merchantReference: true,
+        providerSessionId: true, amountMinor: true, currency: true },
     }),
   ]);
   const counts = {
-    examined: candidates.length + sslCommerzExpiredCount,
-    succeeded: 0, cancelled: 0, pending: 0, skipped: sslCommerzExpiredCount, failed: 0,
+    examined: stripeCandidates.length + sslCommerzCandidates.length,
+    succeeded: 0, cancelled: 0, pending: 0, skipped: 0, failed: 0,
   };
 
-  for (const candidate of candidates) {
-    if (candidate.provider !== PaymentProvider.STRIPE || !candidate.providerSessionId) {
-      // SSLCommerz has no safe cancellation lookup in this integration. Keep it pending
-      // until a validated IPN or a manual provider-side review resolves the transaction.
+  for (const candidate of stripeCandidates) {
+    if (!candidate.providerSessionId) {
       counts.skipped++;
       continue;
     }
@@ -198,6 +315,17 @@ export async function reconcileExpiredPaymentAttempts(request: NextRequest) {
       }
       // Processing and unknown provider states are never expired locally.
       counts.pending++;
+    } catch {
+      counts.failed++;
+    }
+  }
+  for (const candidate of sslCommerzCandidates) {
+    try {
+      const result = await reconcileSslCommerzAttempt(request, candidate);
+      if (result === "succeeded") counts.succeeded++;
+      else if (result === "pending") counts.pending++;
+      else if (result === "duplicate" || result === "stale" || result === "not_paid") counts.skipped++;
+      else counts.failed++;
     } catch {
       counts.failed++;
     }
