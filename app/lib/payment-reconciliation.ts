@@ -154,7 +154,13 @@ async function reconcileSslCommerzAttempt(request: NextRequest, candidate: {
   const successful = matching.filter((item) => ["VALID", "VALIDATED"].includes(String(item.status)));
   const uniqueSuccessful = [...new Map(successful.filter((item) => typeof item.val_id === "string")
     .map((item) => [String(item.val_id), item])).values()];
-  if (uniqueSuccessful.length === 0) return matching.some((item) => item.status === "PENDING") ? "pending" as const : "not_paid" as const;
+  if (uniqueSuccessful.length === 0) {
+    // Provider query states can be non-terminal or newly introduced. Never
+    // infer failure from an unfamiliar status; leave matched transactions pending.
+    const hasOnlyTerminalFailures = matching.length > 0 && matching.every((item) =>
+      ["FAILED", "CANCELLED", "INVALID", "EXPIRED"].includes(String(item.status).trim().toUpperCase()));
+    return matching.length === 0 || hasOnlyTerminalFailures ? "not_paid" as const : "pending" as const;
+  }
   if (uniqueSuccessful.length !== 1) return "ambiguous" as const;
   const transaction = uniqueSuccessful[0];
   if (sslAmountMinor(transaction.amount) !== candidate.amountMinor || transaction.currency !== "BDT"
