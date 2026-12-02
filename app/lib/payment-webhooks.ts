@@ -184,7 +184,7 @@ export async function handleSslCommerzIpn(request: NextRequest) {
   }
   const verified = result as Record<string, unknown>;
   const amountMinor = parseMinorAmount(verified.amount);
-  if (verified.status !== "VALID" || verified.tran_id !== merchantReference
+  if (!["VALID", "VALIDATED"].includes(String(verified.status)) || verified.tran_id !== merchantReference
     || typeof verified.bank_tran_id !== "string" || !verified.bank_tran_id
     || amountMinor === null || amountMinor !== attempt.amountMinor
     || verified.currency !== attempt.currency) {
