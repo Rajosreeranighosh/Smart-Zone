@@ -1,172 +1,245 @@
+import { CurrencyCode, Prisma } from "@prisma/client";
 import { NextRequest, NextResponse } from "next/server";
-import { CurrencyCode, InventoryPolicy, Prisma } from "@prisma/client";
 import { prisma } from "@/app/lib/prisma";
-import { requireSameOrigin } from "@/app/lib/request-security";
 import { writeAuditLog } from "@/app/lib/audit-log";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const MAX_ITEMS = 20;
-const MAX_QUANTITY = 99;
-const MAX_BIGINT = 9_223_372_036_854_775_807n;
-
 type CheckoutItem = { productId: string; quantity: number };
+type CheckoutBody = {
+  customerName: string;
+  customerEmail: string;
+  customerPhone: string;
+  currency: CurrencyCode;
+  shippingAddress1: string;
+  shippingAddress2?: string;
+  shippingCity: string;
+  shippingRegion?: string;
+  shippingPostalCode?: string;
+  shippingCountry: string;
+  customerNote?: string;
+  items: CheckoutItem[];
+};
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+const text = (value: unknown, max: number): value is string =>
+  typeof value === "string" && value.trim().length > 0 && value.trim().length <= max;
+
+function responseError(message: string, status: number) {
+  return NextResponse.json({ error: message }, { status, headers: { "Cache-Control": "no-store" } });
 }
 
-function cleanText(value: unknown, max: number): string | null {
-  if (typeof value !== "string") return null;
-  const cleaned = value.trim();
-  return cleaned && cleaned.length <= max ? cleaned : null;
-}
-
-function parseItems(value: unknown): CheckoutItem[] | null {
-  if (!Array.isArray(value) || value.length < 1 || value.length > MAX_ITEMS) return null;
-  const items: CheckoutItem[] = [];
-  const seen = new Set<string>();
-  for (const entry of value) {
-    if (!isRecord(entry) || typeof entry.productId !== "string" ||
-        entry.productId.length < 1 || entry.productId.length > 128 ||
-        !Number.isInteger(entry.quantity) || (entry.quantity as number) < 1 ||
-        (entry.quantity as number) > MAX_QUANTITY || seen.has(entry.productId)) return null;
-    seen.add(entry.productId);
-    items.push({ productId: entry.productId, quantity: entry.quantity as number });
-  }
-  return items;
+function sameReplay(order: {
+  customerName: string; customerEmail: string; customerPhone: string; currency: CurrencyCode;
+  shippingAddress1: string; shippingAddress2: string | null; shippingCity: string;
+  shippingRegion: string | null; shippingPostalCode: string | null; shippingCountry: string;
+  customerNote: string | null; items: { productId: string; quantity: number }[];
+}, body: CheckoutBody) {
+  const expected = [...body.items].sort((a, b) => a.productId.localeCompare(b.productId));
+  const actual = [...order.items].sort((a, b) => a.productId.localeCompare(b.productId));
+  return order.customerName === body.customerName.trim()
+    && order.customerEmail === body.customerEmail.trim().toLowerCase()
+    && order.customerPhone === body.customerPhone.trim()
+    && order.currency === body.currency
+    && order.shippingAddress1 === body.shippingAddress1.trim()
+    && order.shippingAddress2 === (body.shippingAddress2?.trim() || null)
+    && order.shippingCity === body.shippingCity.trim()
+    && order.shippingRegion === (body.shippingRegion?.trim() || null)
+    && order.shippingPostalCode === (body.shippingPostalCode?.trim() || null)
+    && order.shippingCountry === body.shippingCountry.trim()
+    && order.customerNote === (body.customerNote?.trim() || null)
+    && actual.length === expected.length
+    && actual.every((item, index) => item.productId === expected[index].productId && item.quantity === expected[index].quantity);
 }
 
 export async function POST(request: NextRequest) {
-  const originError = requireSameOrigin(request);
-  if (originError) return originError;
+  const origin = request.headers.get("origin");
+  if (!origin || origin !== request.nextUrl.origin) return responseError("Invalid request origin.", 403);
 
   const idempotencyKey = request.headers.get("idempotency-key")?.trim() ?? "";
-  if (!/^[A-Za-z0-9._:-]{16,128}$/.test(idempotencyKey)) {
-    return NextResponse.json({ error: "A valid Idempotency-Key header is required." }, { status: 400 });
+  if (idempotencyKey.length < 8 || idempotencyKey.length > 128) {
+    return responseError("A valid Idempotency-Key header is required.", 400);
   }
 
-  let body: unknown;
-  try { body = await request.json(); } catch {
-    return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
+  let payload: unknown;
+  try {
+    payload = await request.json();
+  } catch {
+    return responseError("Request body must be valid JSON.", 400);
   }
-  if (!isRecord(body)) return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
-
-  const customerName = cleanText(body.customerName, 120);
-  const customerEmail = cleanText(body.customerEmail, 254)?.toLowerCase() ?? null;
-  const customerPhone = cleanText(body.customerPhone, 40);
-  const currency = body.currency;
-  const shippingAddress1 = cleanText(body.shippingAddress1, 200);
-  const shippingAddress2 = body.shippingAddress2 === undefined || body.shippingAddress2 === null
-    ? null : cleanText(body.shippingAddress2, 200);
-  const shippingCity = cleanText(body.shippingCity, 100);
-  const shippingRegion = body.shippingRegion === undefined || body.shippingRegion === null
-    ? null : cleanText(body.shippingRegion, 100);
-  const shippingPostalCode = body.shippingPostalCode === undefined || body.shippingPostalCode === null
-    ? null : cleanText(body.shippingPostalCode, 32);
-  const shippingCountry = cleanText(body.shippingCountry, 100);
-  const customerNote = body.customerNote === undefined || body.customerNote === null
-    ? null : cleanText(body.customerNote, 1000);
-  const items = parseItems(body.items);
-
-  if (!customerName || !customerEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail) ||
-      !customerPhone || (currency !== CurrencyCode.BDT && currency !== CurrencyCode.USD) ||
-      !shippingAddress1 || !shippingAddress2 && body.shippingAddress2 != null ||
-      !shippingCity || !shippingRegion && body.shippingRegion != null ||
-      !shippingPostalCode && body.shippingPostalCode != null ||
-      !shippingCountry || !customerNote && body.customerNote != null || !items) {
-    return NextResponse.json({ error: "Please provide valid contact, shipping, currency and item details." }, { status: 400 });
+  if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
+    return responseError("Request body must be a JSON object.", 400);
   }
+  const body = payload as CheckoutBody;
+
+  if (!text(body.customerName, 120)
+    || !text(body.customerEmail, 254)
+    || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.customerEmail.trim())
+    || !text(body.customerPhone, 32)
+    || !text(body.shippingAddress1, 200)
+    || (body.shippingAddress2 !== undefined && (typeof body.shippingAddress2 !== "string" || body.shippingAddress2.length > 200))
+    || !text(body.shippingCity, 100)
+    || (body.shippingRegion !== undefined && (typeof body.shippingRegion !== "string" || body.shippingRegion.length > 100))
+    || (body.shippingPostalCode !== undefined && (typeof body.shippingPostalCode !== "string" || body.shippingPostalCode.length > 24))
+    || !text(body.shippingCountry, 100)
+    || (body.customerNote !== undefined && (typeof body.customerNote !== "string" || body.customerNote.length > 1000))
+    || !Array.isArray(body.items) || body.items.length < 1 || body.items.length > 50
+    || !["BDT", "USD"].includes(body.currency)) {
+    return responseError("Please provide valid customer, delivery, currency and item details.", 400);
+  }
+
+  const quantities = new Map<string, number>();
+  for (const item of body.items) {
+    if (!item || !text(item.productId, 128) || !Number.isSafeInteger(item.quantity) || item.quantity < 1 || item.quantity > 99) {
+      return responseError("Each item must have a valid product and quantity (1–99).", 400);
+    }
+    const total = (quantities.get(item.productId) ?? 0) + item.quantity;
+    if (total > 99) return responseError("Maximum quantity per product is 99.", 400);
+    quantities.set(item.productId, total);
+  }
+
+  const normalized: CheckoutBody = {
+    ...body,
+    customerName: body.customerName.trim(),
+    customerEmail: body.customerEmail.trim().toLowerCase(),
+    customerPhone: body.customerPhone.trim(),
+    shippingAddress1: body.shippingAddress1.trim(),
+    shippingAddress2: body.shippingAddress2?.trim() || undefined,
+    shippingCity: body.shippingCity.trim(),
+    shippingRegion: body.shippingRegion?.trim() || undefined,
+    shippingPostalCode: body.shippingPostalCode?.trim() || undefined,
+    shippingCountry: body.shippingCountry.trim(),
+    customerNote: body.customerNote?.trim() || undefined,
+    items: [...quantities.entries()].map(([productId, quantity]) => ({ productId, quantity })),
+  };
 
   try {
-    const order = await prisma.$transaction(async (tx) => {
-      const previous = await tx.order.findUnique({
-        where: { idempotencyKey },
-        select: { id: true, status: true, paymentStatus: true, currency: true, totalMinor: true, createdAt: true },
-      });
-      if (previous) return { order: previous, replayed: true };
+    const existing = await prisma.order.findUnique({
+      where: { idempotencyKey },
+      include: { items: { select: { productId: true, quantity: true } } },
+    });
+    if (existing) {
+      if (!sameReplay(existing, normalized)) return responseError("This idempotency key was already used for a different checkout.", 409);
+      return NextResponse.json({ data: {
+        id: existing.id, status: existing.status, paymentStatus: existing.paymentStatus,
+        currency: existing.currency, subtotalMinor: existing.subtotalMinor.toString(),
+        shippingMinor: existing.shippingMinor.toString(), discountMinor: existing.discountMinor.toString(),
+        totalMinor: existing.totalMinor.toString(),
+      } }, { status: 200, headers: { "Cache-Control": "no-store" } });
+    }
 
+    const created = await prisma.$transaction(async (tx) => {
       const products = await tx.product.findMany({
-        where: { id: { in: items.map((item) => item.productId) }, status: "PUBLISHED" },
+        where: { id: { in: normalized.items.map((item) => item.productId) }, status: "PUBLISHED" },
         select: {
           id: true, slug: true, name: true, inventoryPolicy: true,
-          prices: { where: { currency }, select: { amount: true } },
+          prices: { where: { currency: normalized.currency }, select: { amount: true } },
+          inventory: { select: { id: true, quantityOnHand: true, quantityHeld: true } },
         },
       });
-      if (products.length !== items.length) throw new CheckoutError("One or more products are unavailable.");
-      const productById = new Map(products.map((product) => [product.id, product]));
-      const snapshots = items.map((item) => {
-        const product = productById.get(item.productId)!;
-        const price = product.prices[0]?.amount;
-        if (price === undefined || price < 0n) throw new CheckoutError("A product has no price in the selected currency.");
-        const lineTotal = price * BigInt(item.quantity);
-        if (lineTotal > MAX_BIGINT) throw new CheckoutError("Order total exceeds the supported limit.");
-        return { ...item, product, unitPrice: price, lineTotal };
-      });
-      const subtotal = snapshots.reduce((sum, item) => sum + item.lineTotal, 0n);
-      if (subtotal > MAX_BIGINT) throw new CheckoutError("Order total exceeds the supported limit.");
+      if (products.length !== normalized.items.length) throw new CheckoutError("One or more products are unavailable.", 409);
 
-      for (const item of snapshots) {
-        if (item.product.inventoryPolicy !== InventoryPolicy.TRACK_QUANTITY) continue;
-        // Atomic compare-and-increment prevents two concurrent checkouts from
-        // reserving the same remaining units.
-        const reserved = await tx.$executeRaw`UPDATE "InventoryRecord"
-          SET "quantityHeld" = "quantityHeld" + ${item.quantity}, "updatedAt" = CURRENT_TIMESTAMP
-          WHERE "productId" = ${item.product.id}
-            AND "quantityOnHand" - "quantityHeld" >= ${item.quantity}`;
-        if (reserved !== 1) throw new CheckoutError("Insufficient stock for one or more products.");
+      let subtotal = 0n;
+      const orderItems: Prisma.OrderItemCreateWithoutOrderInput[] = [];
+      for (const item of normalized.items) {
+        const product = products.find((candidate) => candidate.id === item.productId);
+        const price = product?.prices[0]?.amount;
+        if (!product || price === undefined || price <= 0n) throw new CheckoutError("A product is not available in the selected currency.", 409);
+        if (product.inventoryPolicy === "TRACK_QUANTITY") {
+          if (!product.inventory) throw new CheckoutError("A product is out of stock.", 409);
+          const reserved = await tx.inventoryRecord.updateMany({
+            where: {
+              id: product.inventory.id,
+              quantityOnHand: { gte: product.inventory.quantityHeld + item.quantity },
+              quantityHeld: { lte: product.inventory.quantityOnHand - item.quantity },
+            },
+            data: { quantityHeld: { increment: item.quantity } },
+          });
+          if (reserved.count !== 1) throw new CheckoutError("Insufficient stock for one or more products.", 409);
+        }
+        const lineTotal = price * BigInt(item.quantity);
+        subtotal += lineTotal;
+        orderItems.push({
+          product: { connect: { id: product.id } },
+          productSlug: product.slug,
+          productName: product.name,
+          quantity: item.quantity,
+          stockReserved: product.inventoryPolicy === "TRACK_QUANTITY",
+          unitPriceMinor: price,
+          lineTotalMinor: lineTotal,
+        });
       }
 
-      const created = await tx.order.create({
+      const createdOrder = await tx.order.create({
         data: {
-          idempotencyKey, customerName, customerEmail, customerPhone, currency,
-          subtotalMinor: subtotal, shippingMinor: 0n, discountMinor: 0n, totalMinor: subtotal,
-          shippingAddress1, shippingAddress2, shippingCity, shippingRegion,
-          shippingPostalCode, shippingCountry, customerNote,
-          items: { create: snapshots.map((item) => ({
-            productId: item.product.id, productSlug: item.product.slug,
-            productName: item.product.name, quantity: item.quantity,
-            unitPriceMinor: item.unitPrice, lineTotalMinor: item.lineTotal,
-          })) },
+          idempotencyKey,
+          customerName: normalized.customerName,
+          customerEmail: normalized.customerEmail,
+          customerPhone: normalized.customerPhone,
+          currency: normalized.currency,
+          subtotalMinor: subtotal,
+          shippingMinor: 0n,
+          discountMinor: 0n,
+          totalMinor: subtotal,
+          shippingAddress1: normalized.shippingAddress1,
+          shippingAddress2: normalized.shippingAddress2,
+          shippingCity: normalized.shippingCity,
+          shippingRegion: normalized.shippingRegion,
+          shippingPostalCode: normalized.shippingPostalCode,
+          shippingCountry: normalized.shippingCountry,
+          customerNote: normalized.customerNote,
+          items: { create: orderItems },
         },
-        select: { id: true, status: true, paymentStatus: true, currency: true, totalMinor: true, createdAt: true },
+        include: { items: true },
       });
       await writeAuditLog(request, {
         action: "order.created",
         entityType: "order",
-        entityId: created.id,
-        metadata: { currency, itemCount: snapshots.length, totalMinor: subtotal.toString() },
+        entityId: createdOrder.id,
+        metadata: {
+          status: createdOrder.status,
+          paymentStatus: createdOrder.paymentStatus,
+          currency: createdOrder.currency,
+          totalMinor: createdOrder.totalMinor.toString(),
+          itemCount: createdOrder.items.length,
+        },
       }, tx);
-      return { order: created, replayed: false };
+      return createdOrder;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 
-    return NextResponse.json({
-      data: { ...order.order, totalMinor: order.order.totalMinor.toString() },
-      replayed: order.replayed,
-    }, { status: order.replayed ? 200 : 201, headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json({ data: {
+      id: created.id, status: created.status, paymentStatus: created.paymentStatus,
+      currency: created.currency, subtotalMinor: created.subtotalMinor.toString(),
+      shippingMinor: created.shippingMinor.toString(), discountMinor: created.discountMinor.toString(),
+      totalMinor: created.totalMinor.toString(),
+    } }, { status: 201, headers: { "Cache-Control": "no-store" } });
   } catch (error) {
-    if (error instanceof CheckoutError) {
-      return NextResponse.json({ error: error.message }, { status: 409, headers: { "Cache-Control": "no-store" } });
-    }
+    if (error instanceof CheckoutError) return responseError(error.message, error.status);
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
-      const existing = await prisma.order.findUnique({
+      const replay = await prisma.order.findUnique({
         where: { idempotencyKey },
-        select: { id: true, status: true, paymentStatus: true, currency: true, totalMinor: true, createdAt: true },
-      });
-      if (existing) return NextResponse.json({
-        data: { ...existing, totalMinor: existing.totalMinor.toString() }, replayed: true,
-      }, { status: 200, headers: { "Cache-Control": "no-store" } });
+        include: { items: { select: { productId: true, quantity: true } } },
+      }).catch(() => null);
+      if (replay && sameReplay(replay, normalized)) {
+        return NextResponse.json({ data: {
+          id: replay.id, status: replay.status, paymentStatus: replay.paymentStatus,
+          currency: replay.currency, subtotalMinor: replay.subtotalMinor.toString(),
+          shippingMinor: replay.shippingMinor.toString(), discountMinor: replay.discountMinor.toString(),
+          totalMinor: replay.totalMinor.toString(),
+        } }, { status: 200, headers: { "Cache-Control": "no-store" } });
+      }
+      if (replay) return responseError("This idempotency key was already used for a different checkout.", 409);
     }
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") {
-      return NextResponse.json({ error: "Checkout is busy. Please retry with the same Idempotency-Key." }, {
-        status: 409, headers: { "Cache-Control": "no-store", "Retry-After": "1" },
-      });
+      return responseError("Checkout is busy. Please retry with the same idempotency key.", 409);
     }
-    throw error;
+    return responseError("Checkout is temporarily unavailable. Please retry with the same idempotency key.", 503);
   }
 }
 
 class CheckoutError extends Error {
-  constructor(message: string) { super(message); this.name = "CheckoutError"; }
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = "CheckoutError";
+  }
 }
