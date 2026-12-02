@@ -387,22 +387,88 @@ describe.skipIf(!databaseAvailable)("Stripe payment webhook PostgreSQL integrati
     }
   });
 
-  it("keeps expired SSLCommerz attempts pending until verified IPN or manual review", async () => {
+  it("recovers a missed SSLCommerz IPN through transaction query and validation", async () => {
+    process.env.SSLCOMMERZ_MODE = "sandbox";
+    process.env.SSLCOMMERZ_STORE_ID = "sandbox-store";
+    process.env.SSLCOMMERZ_STORE_PASSWORD = "sandbox-password";
     const { order, attempt } = await createPendingPayment(
       OrderStatus.PENDING, CurrencyCode.BDT, PaymentProvider.SSLCOMMERZ,
     );
     await prisma.paymentAttempt.update({
       where: { id: attempt.id }, data: { expiresAt: new Date(Date.now() - 60_000) },
     });
-    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const valId = "ssl-reconcile-val-" + attempt.id;
+    const bankTranId = "ssl-reconcile-bank-" + attempt.id;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("merchantTransIDvalidationAPI.php")) {
+        return new Response(JSON.stringify({
+          APIConnect: "DONE",
+          no_of_trans_found: 1,
+          element: [{
+            status: "VALIDATED", tran_id: attempt.merchantReference, val_id: valId,
+            amount: "25.99", currency: "BDT", bank_tran_id: bankTranId, risk_level: "0",
+          }],
+        }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (url.includes("validationserverAPI.php")) {
+        return new Response(JSON.stringify({
+          status: "VALIDATED", tran_id: attempt.merchantReference, val_id: valId,
+          amount: "25.99", currency: "BDT", bank_tran_id: bankTranId, risk_level: "0",
+        }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      throw new Error("Unexpected SSLCommerz endpoint");
+    });
     try {
       const result = await reconcileExpiredPaymentAttempts(new NextRequest("https://shop.example/api/payments/reconcile"));
-      expect(result.skipped).toBe(1);
-      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(result.succeeded).toBe(1);
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      expect(await prisma.paymentAttempt.findUnique({ where: { id: attempt.id } }))
+        .toMatchObject({ status: PaymentAttemptStatus.SUCCEEDED, providerTransactionId: bankTranId });
+      expect(await prisma.order.findUnique({ where: { id: order.id }, select: { paymentStatus: true } }))
+        .toMatchObject({ paymentStatus: PaymentStatus.PAID });
+      expect(await prisma.paymentEvent.count({ where: { orderId: order.id } })).toBe(1);
+      expect(await prisma.auditLog.count({
+        where: { entityType: "order", entityId: order.id, action: "payment.succeeded.reconciled" },
+      })).toBe(1);
+
+      const lateIpn = new NextRequest("https://shop.example/api/payments/webhooks/sslcommerz", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ val_id: valId, tran_id: attempt.merchantReference }).toString(),
+      });
+      const replay = await handleSslCommerzIpn(lateIpn);
+      expect(replay.status).toBe(200);
+      expect(await prisma.paymentEvent.count({ where: { orderId: order.id } })).toBe(1);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("keeps SSLCommerz transactions pending when provider query says PENDING", async () => {
+    process.env.SSLCOMMERZ_MODE = "sandbox";
+    process.env.SSLCOMMERZ_STORE_ID = "sandbox-store";
+    process.env.SSLCOMMERZ_STORE_PASSWORD = "sandbox-password";
+    const { order, attempt } = await createPendingPayment(
+      OrderStatus.PENDING, CurrencyCode.BDT, PaymentProvider.SSLCOMMERZ,
+    );
+    await prisma.paymentAttempt.update({
+      where: { id: attempt.id }, data: { expiresAt: new Date(Date.now() - 60_000) },
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({
+      APIConnect: "DONE",
+      no_of_trans_found: 1,
+      element: [{ status: "PENDING", tran_id: attempt.merchantReference }],
+    }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    try {
+      const result = await reconcileExpiredPaymentAttempts(new NextRequest("https://shop.example/api/payments/reconcile"));
+      expect(result.pending).toBe(1);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
       expect(await prisma.paymentAttempt.findUnique({ where: { id: attempt.id }, select: { status: true } }))
         .toMatchObject({ status: PaymentAttemptStatus.PENDING });
       expect(await prisma.order.findUnique({ where: { id: order.id }, select: { paymentStatus: true } }))
         .toMatchObject({ paymentStatus: PaymentStatus.PENDING });
+      expect(await prisma.paymentEvent.count({ where: { orderId: order.id } })).toBe(0);
     } finally {
       fetchSpy.mockRestore();
     }
