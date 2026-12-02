@@ -445,6 +445,38 @@ describe.skipIf(!databaseAvailable)("Stripe payment webhook PostgreSQL integrati
     }
   });
 
+  it("does not reconcile an SSLCommerz transaction with a mismatched amount", async () => {
+    process.env.SSLCOMMERZ_MODE = "sandbox";
+    process.env.SSLCOMMERZ_STORE_ID = "sandbox-store";
+    process.env.SSLCOMMERZ_STORE_PASSWORD = "sandbox-password";
+    const { order, attempt } = await createPendingPayment(
+      OrderStatus.PENDING, CurrencyCode.BDT, PaymentProvider.SSLCOMMERZ,
+    );
+    await prisma.paymentAttempt.update({
+      where: { id: attempt.id }, data: { expiresAt: new Date(Date.now() - 60_000) },
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({
+      APIConnect: "DONE",
+      no_of_trans_found: 1,
+      element: [{
+        status: "VALIDATED", tran_id: attempt.merchantReference, val_id: "ssl-bad-amount-" + attempt.id,
+        amount: "26.00", currency: "BDT", bank_tran_id: "ssl-bad-bank-" + attempt.id, risk_level: "0",
+      }],
+    }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    try {
+      const result = await reconcileExpiredPaymentAttempts(new NextRequest("https://shop.example/api/payments/reconcile"));
+      expect(result.failed).toBe(1);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(await prisma.paymentAttempt.findUnique({ where: { id: attempt.id }, select: { status: true } }))
+        .toMatchObject({ status: PaymentAttemptStatus.PENDING });
+      expect(await prisma.order.findUnique({ where: { id: order.id }, select: { paymentStatus: true } }))
+        .toMatchObject({ paymentStatus: PaymentStatus.PENDING });
+      expect(await prisma.paymentEvent.count({ where: { orderId: order.id } })).toBe(0);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it("keeps SSLCommerz transactions pending when provider query says PENDING", async () => {
     process.env.SSLCOMMERZ_MODE = "sandbox";
     process.env.SSLCOMMERZ_STORE_ID = "sandbox-store";
