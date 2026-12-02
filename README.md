@@ -91,13 +91,18 @@ directly from Stripe. A provider-confirmed success is recorded atomically as
 paid. A cancellable intent is cancelled at Stripe first and is only marked
 cancelled locally after Stripe confirms the cancelled state. Processing,
 unknown, and mismatched provider states remain unresolved for a later retry.
-The endpoint processes at most 50 expired attempts per call.
 
-Expired SSLCommerz attempts are deliberately left pending and reported as
-skipped: this integration does not yet have a safe provider-side cancellation
-or status lookup flow for those sessions. Resolve them through a validated
-SSLCommerz IPN or manual provider review; do not manually mark them failed
-merely because the local checkout timer elapsed.
+For expired SSLCommerz sandbox attempts, reconciliation queries the merchant
+transaction ID, then validates a single successful result using the separate
+SSLCommerz validation API. It checks the merchant reference, validation ID,
+bank transaction ID, exact BDT amount, currency and risk level before the
+atomic payment update. Its provider event ID is shared with IPN processing so
+a delayed IPN cannot apply the same payment twice. Ambiguous, mismatched,
+failed, and still-pending provider results are not marked paid; they remain
+available for a later check or manual review. Live SSLCommerz reconciliation
+is disabled.
+
+The endpoint processes at most 25 expired attempts per provider per call.
 
 **Live payments are intentionally disabled.** Do not switch provider credentials
 to live mode or accept real payments until live-mode validation, provider
