@@ -57,9 +57,10 @@ function sslCommerzCredentials() {
   return { storeId, storePassword };
 }
 
-async function sslCommerzGet(parameters: URLSearchParams): Promise<Record<string, unknown>> {
+async function sslCommerzGet(parameters: URLSearchParams, validation = false): Promise<Record<string, unknown>> {
+  const endpoint = validation ? "validationserverAPI.php" : "merchantTransIDvalidationAPI.php";
   const response = await fetch(
-    "https://sandbox.sslcommerz.com/validator/api/merchantTransIDvalidationAPI.php?" + parameters.toString(),
+    "https://sandbox.sslcommerz.com/validator/api/" + endpoint + "?" + parameters.toString(),
     { method: "GET", cache: "no-store", signal: AbortSignal.timeout(15_000) },
   );
   const body: unknown = await response.json().catch(() => null);
@@ -156,7 +157,7 @@ async function reconcileSslCommerzAttempt(request: NextRequest, candidate: {
   const validationParameters = new URLSearchParams({
     val_id: transaction.val_id, store_id: storeId, store_passwd: storePassword, v: "1", format: "json",
   });
-  const verified = await sslCommerzGet(validationParameters) as SslCommerzTransaction;
+  const verified = await sslCommerzGet(validationParameters, true) as SslCommerzTransaction;
   if (verified.val_id !== transaction.val_id) return "mismatch" as const;
   return settleSslCommerzSucceeded(request, candidate, verified);
 }
