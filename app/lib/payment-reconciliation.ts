@@ -88,7 +88,13 @@ async function settleSslCommerzSucceeded(request: NextRequest, candidate: {
     || verified.currency !== "BDT" || candidate.currency !== CurrencyCode.BDT
     || verified.risk_level === "1" || verified.risk_level === 1) return "mismatch" as const;
 
-  const eventId = "ssl-" + verified.val_id;
+  // Preserve narrowed provider identifiers across the transaction callback.
+  const validationId = verified.val_id;
+  const bankTransactionId = verified.bank_tran_id;
+  const payableStatuses: PaymentStatus[] = [
+    PaymentStatus.UNPAID, PaymentStatus.PENDING, PaymentStatus.FAILED,
+  ];
+  const eventId = "ssl-" + validationId;
   const payloadSha256 = createHash("sha256").update(JSON.stringify(verified)).digest("hex");
   return prisma.$transaction(async (tx) => {
     const existing = await tx.paymentEvent.findUnique({
@@ -105,7 +111,7 @@ async function settleSslCommerzSucceeded(request: NextRequest, candidate: {
       || attempt.providerTransactionId !== null
       || attempt.order.totalMinor !== candidate.amountMinor || attempt.order.currency !== CurrencyCode.BDT
       || attempt.order.status === "CANCELLED"
-      || ![PaymentStatus.UNPAID, PaymentStatus.PENDING, PaymentStatus.FAILED].includes(attempt.order.paymentStatus)) {
+      || !payableStatuses.includes(attempt.order.paymentStatus)) {
       return "stale" as const;
     }
     await tx.paymentEvent.create({ data: {
@@ -114,7 +120,7 @@ async function settleSslCommerzSucceeded(request: NextRequest, candidate: {
     } });
     const claimed = await tx.paymentAttempt.updateMany({
       where: { id: attempt.id, status: PaymentAttemptStatus.PENDING, providerTransactionId: null },
-      data: { status: PaymentAttemptStatus.SUCCEEDED, providerTransactionId: verified.bank_tran_id },
+      data: { status: PaymentAttemptStatus.SUCCEEDED, providerTransactionId: bankTransactionId },
     });
     if (claimed.count !== 1) throw new Error("SSLCommerz attempt changed during reconciliation.");
     const orderChanged = await tx.order.updateMany({
@@ -126,7 +132,7 @@ async function settleSslCommerzSucceeded(request: NextRequest, candidate: {
     await writeAuditLog(request, {
       action: "payment.succeeded.reconciled", entityType: "order", entityId: attempt.orderId,
       metadata: { paymentAttemptId: attempt.id, provider: PaymentProvider.SSLCOMMERZ,
-        validationId: verified.val_id, bankTransactionId: verified.bank_tran_id,
+        validationId, bankTransactionId,
         amountMinor: candidate.amountMinor.toString(), currency: "BDT" },
     }, tx);
     return "succeeded" as const;
