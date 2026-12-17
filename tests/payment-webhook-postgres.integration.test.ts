@@ -512,6 +512,11 @@ describe.skipIf(!databaseAvailable)("Stripe payment webhook PostgreSQL integrati
       expect(await prisma.paymentEvent.count({ where: { orderId: order.id } })).toBe(0);
     } finally {
       fetchSpy.mockRestore();
+      // This deliberately unresolved attempt must not be picked up by later
+      // reconciliation tests, which process every expired pending attempt.
+      await prisma.paymentAttempt.update({
+        where: { id: attempt.id }, data: { expiresAt: null },
+      });
     }
   });
 
