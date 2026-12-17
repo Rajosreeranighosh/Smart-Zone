@@ -134,7 +134,7 @@ async function applyVerifiedPayment(request: NextRequest, payment: VerifiedPayme
       return duplicate ? "duplicate" as const : "rejected" as const;
     }
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") {
-      return "rejected" as const;
+      return "retry" as const;
     }
     throw error;
   }
@@ -205,6 +205,8 @@ export async function handleSslCommerzIpn(request: NextRequest) {
     amountMinor,
     currency: attempt.currency,
   });
+  if (outcome === "retry") return { status: 503, body: "Payment notification temporarily unavailable." };
+  if (outcome === "retry") return { status: 503, body: "Payment notification temporarily unavailable." };
   if (outcome === "rejected") return { status: 409, body: "Payment does not match an active order." };
   return { status: 200, body: outcome === "duplicate" ? "Already processed." : "OK" };
 }
@@ -309,7 +311,7 @@ async function applyFailedPayment(request: NextRequest, payment: {
       });
       return duplicate ? "duplicate" as const : "rejected" as const;
     }
-    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") return "rejected" as const;
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") return "retry" as const;
     throw error;
   }
 }
