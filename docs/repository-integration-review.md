@@ -62,4 +62,4 @@ Reviewed the payment initialization, webhook, provider, signature, and reconcili
 
 Positive controls observed in source: Stripe webhook HMAC verification with timestamp tolerance; provider-side SSLCommerz transaction validation; exact merchant reference, amount, and currency checks; unique provider-event IDs; transactional payment/order updates; and sandbox/test-only guards for live payment credentials.
 
-These source-review findings have not yet been fixed or verified by new tests. The payment branch is not approved for live payments or production release. Keep live payments disabled.
+These source-review findings have not yet been fixed or verified by new tests. The concurrent-attempt race is a code-level correctness blocker. The SSLCommerz query credential is required by the documented REST API and is therefore an operational logging/transport exposure risk rather than an unsupported API usage; investigate SOAP POST or robust log redaction. The payment branch is not approved for live payments or production release. Keep live payments disabled.
