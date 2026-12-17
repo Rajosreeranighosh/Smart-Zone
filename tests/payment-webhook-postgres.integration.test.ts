@@ -148,6 +148,42 @@ describe.skipIf(!databaseAvailable)("Stripe payment webhook PostgreSQL integrati
     expect(await prisma.auditLog.count({ where: { entityType: "order", entityId: order.id, action: "payment.succeeded" } })).toBe(1);
   });
 
+  it("retries a concurrent Stripe webhook delivery after a transient database conflict", async () => {
+    process.env.STRIPE_WEBHOOK_SECRET = webhookSecret;
+    const { order, attempt } = await createPendingPayment();
+    const raw = stripeEvent({
+      eventId: "evt_payment_concurrent_" + attempt.id,
+      orderId: order.id,
+      merchantReference: attempt.merchantReference,
+      intentId: attempt.providerSessionId!,
+    });
+
+    const responses = await Promise.all([
+      stripeWebhook(webhookRequest(raw)),
+      stripeWebhook(webhookRequest(raw)),
+    ]);
+    expect(responses.every((response) => response.status === 200 || response.status === 503)).toBe(true);
+    expect(responses.some((response) => response.status === 200)).toBe(true);
+
+    for (let index = 0; index < responses.length; index++) {
+      if (responses[index].status === 503) {
+        const retry = await stripeWebhook(webhookRequest(raw));
+        expect(retry.status).toBe(200);
+      }
+    }
+
+    expect(await prisma.order.findUnique({ where: { id: order.id }, select: { paymentStatus: true } }))
+      .toMatchObject({ paymentStatus: PaymentStatus.PAID });
+    expect(await prisma.paymentAttempt.findUnique({ where: { id: attempt.id }, select: { status: true } }))
+      .toMatchObject({ status: PaymentAttemptStatus.SUCCEEDED });
+    expect(await prisma.paymentEvent.count({
+      where: { orderId: order.id, providerEventId: "evt_payment_concurrent_" + attempt.id },
+    })).toBe(1);
+    expect(await prisma.auditLog.count({
+      where: { entityType: "order", entityId: order.id, action: "payment.succeeded" },
+    })).toBe(1);
+  });
+
   it("rejects amount mismatches without changing the order or attempt", async () => {
     process.env.STRIPE_WEBHOOK_SECRET = webhookSecret;
     const { order, attempt } = await createPendingPayment();
