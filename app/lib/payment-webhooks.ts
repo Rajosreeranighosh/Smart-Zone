@@ -210,6 +210,87 @@ export async function handleSslCommerzIpn(request: NextRequest) {
   return { status: 200, body: outcome === "duplicate" ? "Already processed." : "OK" };
 }
 
+async function recordRetryablePaymentFailure(request: NextRequest, payment: {
+  providerEventId: string;
+  eventType: string;
+  payloadSha256: string;
+  merchantReference: string;
+  transactionId: string;
+  amountMinor: bigint;
+}) {
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const priorEvent = await tx.paymentEvent.findUnique({
+        where: { provider_providerEventId: {
+          provider: PaymentProvider.STRIPE,
+          providerEventId: payment.providerEventId,
+        } },
+        select: { id: true },
+      });
+      if (priorEvent) return "duplicate" as const;
+
+      const attempt = await tx.paymentAttempt.findUnique({
+        where: { merchantReference: payment.merchantReference },
+        include: { order: true },
+      });
+      if (!attempt || attempt.provider !== PaymentProvider.STRIPE
+        || attempt.providerSessionId !== payment.transactionId
+        || attempt.amountMinor !== payment.amountMinor
+        || attempt.currency !== CurrencyCode.USD
+        || attempt.order.totalMinor !== payment.amountMinor
+        || attempt.order.currency !== CurrencyCode.USD) {
+        return "rejected" as const;
+      }
+
+      await tx.paymentEvent.create({
+        data: {
+          orderId: attempt.orderId,
+          provider: PaymentProvider.STRIPE,
+          providerEventId: payment.providerEventId,
+          eventType: payment.eventType,
+          payloadSha256: payment.payloadSha256,
+        },
+      });
+
+      // payment_intent.payment_failed is not terminal: Stripe can retry the
+      // same PaymentIntent, which may later emit payment_intent.succeeded.
+      if (attempt.status !== PaymentAttemptStatus.PENDING
+        || attempt.order.status === "CANCELLED"
+        || attempt.order.paymentStatus !== PaymentStatus.PENDING) {
+        return "stale" as const;
+      }
+
+      await writeAuditLog(request, {
+        action: "payment.failed_attempt",
+        entityType: "order",
+        entityId: attempt.orderId,
+        metadata: {
+          paymentAttemptId: attempt.id,
+          provider: PaymentProvider.STRIPE,
+          providerEventId: payment.providerEventId,
+          paymentIntentId: payment.transactionId,
+          currency: CurrencyCode.USD,
+          amountMinor: payment.amountMinor.toString(),
+        },
+      }, tx);
+      return "recorded" as const;
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+      const duplicate = await prisma.paymentEvent.findUnique({
+        where: { provider_providerEventId: {
+          provider: PaymentProvider.STRIPE,
+          providerEventId: payment.providerEventId,
+        } },
+        select: { id: true },
+      });
+      return duplicate ? "duplicate" as const : "rejected" as const;
+    }
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") return "retry" as const;
+    throw error;
+  }
+}
+
 async function applyFailedPayment(request: NextRequest, payment: {
   providerEventId: string;
   eventType: string;
@@ -377,10 +458,12 @@ export async function handleStripeWebhook(request: NextRequest) {
       ...eventDetails,
       currency: CurrencyCode.USD,
     })
-    : await applyFailedPayment(request, {
-      ...eventDetails,
-      attemptStatus: isCancelled ? PaymentAttemptStatus.CANCELLED : PaymentAttemptStatus.FAILED,
-    });
+    : isFailure
+      ? await recordRetryablePaymentFailure(request, eventDetails)
+      : await applyFailedPayment(request, {
+        ...eventDetails,
+        attemptStatus: PaymentAttemptStatus.CANCELLED,
+      });
   if (outcome === "retry") return { status: 503, body: "Payment notification temporarily unavailable." };
   if (outcome === "rejected") return { status: 409, body: "Payment does not match an active order." };
   return { status: 200, body: outcome === "duplicate" ? "Already processed." : "OK" };
