@@ -349,6 +349,40 @@ describe.skipIf(!databaseAvailable)("Stripe payment webhook PostgreSQL integrati
     }
   });
 
+  it("does not reconcile a successful Stripe intent when the stored order total differs", async () => {
+    process.env.STRIPE_SECRET_KEY = "sk_test_reconciliation_integration";
+    const { order, attempt } = await createPendingPayment();
+    await prisma.order.update({ where: { id: order.id }, data: { totalMinor: 2600n } });
+    await prisma.paymentAttempt.update({
+      where: { id: attempt.id }, data: { expiresAt: new Date(Date.now() - 60_000) },
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({
+      id: attempt.providerSessionId,
+      status: "succeeded",
+      amount: 2599,
+      amount_received: 2599,
+      currency: "usd",
+      metadata: { orderId: order.id, merchantReference: attempt.merchantReference },
+    }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    try {
+      const result = await reconcileExpiredPaymentAttempts(new NextRequest("https://shop.example/api/payments/reconcile"));
+      expect(result.succeeded).toBe(0);
+      expect(result.skipped).toBe(1);
+      expect(await prisma.paymentAttempt.findUnique({ where: { id: attempt.id }, select: { status: true } }))
+        .toMatchObject({ status: PaymentAttemptStatus.PENDING });
+      expect(await prisma.order.findUnique({ where: { id: order.id }, select: { paymentStatus: true, totalMinor: true } }))
+        .toMatchObject({ paymentStatus: PaymentStatus.PENDING, totalMinor: 2600n });
+      expect(await prisma.paymentEvent.count({ where: { orderId: order.id } })).toBe(0);
+      expect(await prisma.auditLog.count({
+        where: { entityType: "order", entityId: order.id, action: "payment.succeeded.reconciled" },
+      })).toBe(0);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      fetchSpy.mockRestore();
+      await prisma.paymentAttempt.update({ where: { id: attempt.id }, data: { expiresAt: null } });
+    }
+  });
+
   it("cancels an expired Stripe intent only after Stripe confirms cancellation", async () => {
     process.env.STRIPE_SECRET_KEY = "sk_test_reconciliation_integration";
     const { order, attempt } = await createPendingPayment();
