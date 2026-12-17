@@ -201,6 +201,9 @@ async function settleSucceeded(request: NextRequest, candidate: {
       || !attempt.expiresAt || attempt.expiresAt > new Date()
       || attempt.providerSessionId !== candidate.providerSessionId
       || attempt.amountMinor !== candidate.amountMinor
+      || attempt.currency !== CurrencyCode.USD
+      || attempt.order.totalMinor !== candidate.amountMinor
+      || attempt.order.currency !== CurrencyCode.USD
       || attempt.providerTransactionId !== null
       || attempt.order.paymentStatus === PaymentStatus.PAID
       || attempt.order.paymentStatus === PaymentStatus.REFUNDED
@@ -231,7 +234,7 @@ async function settleSucceeded(request: NextRequest, candidate: {
 }
 
 async function settleCanceled(request: NextRequest, candidate: {
-  id: string; orderId: string; providerSessionId: string; amountMinor: bigint;
+  id: string; orderId: string; providerSessionId: string; amountMinor: bigint; currency: CurrencyCode;
 }, intent: StripeIntent) {
   if (intent.id !== candidate.providerSessionId || intent.status !== "canceled"
     || typeof intent.amount !== "number" || !Number.isSafeInteger(intent.amount)
@@ -248,6 +251,10 @@ async function settleCanceled(request: NextRequest, candidate: {
     if (!attempt || attempt.status !== PaymentAttemptStatus.PENDING
       || !attempt.expiresAt || attempt.expiresAt > new Date()
       || attempt.providerSessionId !== candidate.providerSessionId
+      || attempt.amountMinor !== candidate.amountMinor
+      || attempt.currency !== CurrencyCode.USD || candidate.currency !== CurrencyCode.USD
+      || attempt.order.totalMinor !== candidate.amountMinor
+      || attempt.order.currency !== CurrencyCode.USD
       || attempt.order.status === "CANCELLED"
       || attempt.order.paymentStatus !== PaymentStatus.PENDING) return "stale" as const;
     await tx.paymentEvent.create({ data: {
