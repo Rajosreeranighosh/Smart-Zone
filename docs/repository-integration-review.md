@@ -42,3 +42,24 @@ No `package-lock.json` or `npm-shrinkwrap.json` is present on `feature/stabiliza
 - Keep orders unpaid until authenticated provider-side confirmation and exact amount/currency/reference validation succeed.
 - Before production payments, complete a provider-specific review of webhook authentication, duplicate events, retries, expiry, reconciliation, refunds, and operational alerting.
 - Preserve `main` until the owner explicitly approves integration and the final PR diff has been reviewed.
+
+
+## Latest dependency-install CI run
+
+On 2026-12-17, commit `9aa6fb1c088979b5aa417992c79e8f669c227ca1` updated CI to generate a lockfile, install from it with `npm ci`, and upload the generated lockfile for review.
+
+- Workflow run #339 completed with conclusion `success`.
+- PostgreSQL initialization, generated-lockfile install, Prisma validation/client generation, fresh-database migrations, migration status, typecheck, security tests, lint, and production build all passed.
+- Artifact `generated-npm-lockfile` was uploaded (artifact ID `17135493379`; expires 2026-12-24).
+- The lockfile is currently an Actions artifact, not a committed repository file. A reviewed lockfile still needs to be committed before switching CI to lockfile-only `npm ci`.
+
+## Payment security review — findings requiring remediation
+
+Reviewed the payment initialization, webhook, provider, signature, and reconciliation source on `feature/payment-foundation`.
+
+1. **Concurrent active payment attempts:** payment initialization checks for an existing pending attempt and creates a new attempt in separate operations. There is no database constraint in the Prisma schema limiting an order to one active attempt. Two concurrent requests with different idempotency keys can both pass the check and create active attempts. Serialize attempt reservation per order (for example, a transaction with a row lock) and add a PostgreSQL integration test that races two distinct idempotency keys. Exactly one request should reserve the active attempt.
+2. **SSLCommerz credential in query string:** the reconciliation helper appends `store_passwd` to the provider URL query string. URLs may be retained in proxy, application, or monitoring logs. Confirm the provider-supported secure request format and avoid transmitting the password in a URL; add a test that ensures secrets are not present in request URLs or logs.
+
+Positive controls observed in source: Stripe webhook HMAC verification with timestamp tolerance; provider-side SSLCommerz transaction validation; exact merchant reference, amount, and currency checks; unique provider-event IDs; transactional payment/order updates; and sandbox/test-only guards for live payment credentials.
+
+These source-review findings have not yet been fixed or verified by new tests. The payment branch is not approved for live payments or production release. Keep live payments disabled.
