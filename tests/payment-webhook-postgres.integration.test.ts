@@ -570,11 +570,16 @@ describe.skipIf(!databaseAvailable)("Stripe payment webhook PostgreSQL integrati
       const responseText = await response.text();
       expect(responseText).not.toContain(storePassword);
       expect(responseText).not.toContain("store_passwd");
-      expect(fetchSpy).toHaveBeenCalledTimes(1);
-      const requestedUrl = new URL(String(fetchSpy.mock.calls[0]?.[0]));
-      // The current provider REST contract requires this GET query parameter;
-      // infrastructure log redaction remains a separate deployment control.
-      expect(requestedUrl.searchParams.get("store_passwd")).toBe(storePassword);
+      // Reconciliation can issue more than one provider request while
+      // recovering an expired transaction. Inspect every outbound request,
+      // rather than assuming a single fetch.
+      expect(fetchSpy).toHaveBeenCalled();
+      for (const [input] of fetchSpy.mock.calls) {
+        const requestedUrl = new URL(String(input));
+        // The current provider REST contract requires this GET query parameter;
+        // infrastructure log redaction remains a separate deployment control.
+        expect(requestedUrl.searchParams.get("store_passwd")).toBe(storePassword);
+      }
       for (const spy of logSpies) {
         expect(spy).not.toHaveBeenCalled();
       }
