@@ -206,7 +206,6 @@ export async function handleSslCommerzIpn(request: NextRequest) {
     currency: attempt.currency,
   });
   if (outcome === "retry") return { status: 503, body: "Payment notification temporarily unavailable." };
-  if (outcome === "retry") return { status: 503, body: "Payment notification temporarily unavailable." };
   if (outcome === "rejected") return { status: 409, body: "Payment does not match an active order." };
   return { status: 200, body: outcome === "duplicate" ? "Already processed." : "OK" };
 }
@@ -382,6 +381,7 @@ export async function handleStripeWebhook(request: NextRequest) {
       ...eventDetails,
       attemptStatus: isCancelled ? PaymentAttemptStatus.CANCELLED : PaymentAttemptStatus.FAILED,
     });
+  if (outcome === "retry") return { status: 503, body: "Payment notification temporarily unavailable." };
   if (outcome === "rejected") return { status: 409, body: "Payment does not match an active order." };
   return { status: 200, body: outcome === "duplicate" ? "Already processed." : "OK" };
 }
