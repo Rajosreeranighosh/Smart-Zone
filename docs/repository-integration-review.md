@@ -14,18 +14,31 @@ The comparison results show that the payment branch contains the storefront bran
 
 - PR #1 proposes `feature/storefront-foundation` into `main`.
 - PR #2 proposes `feature/payment-foundation` into `main`.
-- PR #1 and PR #2 were both open and marked draft during this review.
-- Because the payment branch is 65 commits ahead of the storefront branch with no commits behind, PR #2 is the superset integration candidate. Do not merge PR #1 separately after PR #2 is merged; reassess or close PR #1 after the superset PR is integrated.
+- Both PRs remain open and marked draft at the time of this review.
+- Because the payment branch is 65 commits ahead of the storefront branch with no commits behind, PR #2 is the superset integration candidate. Do not merge PR #1 separately after PR #2 is integrated; reassess or close PR #1 after the superset PR is integrated.
 
-## CI observations
+## CI verification
 
-The CI workflow exists on the feature branches and runs on pushes to `main` and `feature/**`, and on pull requests targeting `main`. The latest `main` commit checked during this review had no associated push workflow run and no combined status entries. This is an absence of reported checks, not a passing result.
+The `SMART ZONE CI` workflow is active. Successful runs were verified:
 
-This branch is intended to trigger the existing feature-branch CI without changing application runtime code. Confirm the resulting run before treating any validation as passed.
+- PR #2 head `808d44d79743f5d2101514671e8f67b568b63b65`: pull-request run #334 succeeded.
+- The same payment branch commit: push run #335 succeeded.
+- `feature/stabilization-ci` commit `8450796cf8ef7224fd2392180edfbce5b0d2fb9c`: run #336 succeeded.
+- `feature/stabilization-ci` commit `70f8b0a100a05d771f898e01aace7d6d9a20653a`: run #337 succeeded.
 
-## Safety constraints
+The latest verified job completed all steps successfully: PostgreSQL service startup, dependency installation, Prisma schema validation and client generation, fresh-database migrations and migration status, TypeScript typecheck, tests, lint, and production build.
 
-- Keep live payment processing disabled.
-- Do not merge draft pull requests or unverified code.
-- Preserve the existing `main` branch until the superset feature branch passes database migrations, typecheck, tests, lint, and production build.
-- Review payment provider authentication, webhook verification, duplicate event handling, expiry, and reconciliation before any production payment enablement.
+This is strong CI evidence for the tested commit. It is not a substitute for production-provider testing or a security review.
+
+## Reproducibility finding
+
+No `package-lock.json` or `npm-shrinkwrap.json` is present on `feature/stabilization-ci`. The workflow currently uses `npm install`, which can resolve newer versions allowed by package version ranges on later runs. Before production release, generate and commit a reviewed npm lockfile, then use `npm ci` in CI for deterministic installs.
+
+## Payment and release safety
+
+- Live payment processing must remain disabled.
+- Do not merge a draft pull request solely because CI is green.
+- Keep supplier costs and sourcing details restricted to authorized staff; never expose them in public catalogue responses.
+- Keep orders unpaid until authenticated provider-side confirmation and exact amount/currency/reference validation succeed.
+- Before production payments, complete a provider-specific review of webhook authentication, duplicate events, retries, expiry, reconciliation, refunds, and operational alerting.
+- Preserve `main` until the owner explicitly approves integration and the final PR diff has been reviewed.
