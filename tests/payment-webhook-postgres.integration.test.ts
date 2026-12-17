@@ -403,7 +403,8 @@ describe.skipIf(!databaseAvailable)("Stripe payment webhook PostgreSQL integrati
     try {
       const result = await reconcileExpiredPaymentAttempts(new NextRequest("https://shop.example/api/payments/reconcile"));
       expect(result.succeeded).toBe(0);
-      expect(result.skipped).toBe(1);
+      expect(result.failed).toBe(1);
+      expect(result.skipped).toBe(0);
       expect(await prisma.paymentAttempt.findUnique({ where: { id: attempt.id }, select: { status: true } }))
         .toMatchObject({ status: PaymentAttemptStatus.PENDING });
       expect(await prisma.order.findUnique({ where: { id: order.id }, select: { paymentStatus: true, totalMinor: true } }))
