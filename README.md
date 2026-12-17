@@ -1,31 +1,59 @@
 # SMART ZONE
 
-A multi-category e-commerce and dropshipping platform serving Bangladesh and international customers.
+SMART ZONE is a multi-category dropshipping and e-commerce platform for customers in Bangladesh and international markets.
 
-## Product direction
+## Product goals
 
-- English-only storefront
-- Multi-category product catalogue
-- Bangladesh and international markets
-- Responsive, mobile-first shopping experience
-- Shopping cart and product discovery
-- Extensible checkout, payments, shipping, supplier and order-management modules
+- English-only, responsive, mobile-first storefront.
+- Multi-category product catalogue with search and category filtering.
+- Bangladesh pricing in BDT and international pricing in USD.
+- Persistent catalogue, inventory, customer orders and admin operations.
+- Private supplier directory and sourcing costs for authorized staff only.
+- Secure admin access, role-based permissions and audit logging.
+- Provider-based payment processing, initially restricted to sandbox/test mode.
 
 ## Technology
 
 - Next.js App Router
-- React
+- React 19
 - TypeScript
-- CSS (responsive design)
+- PostgreSQL
+- Prisma ORM
+- Vitest
+- GitHub Actions (Node.js 22)
+
+## Implemented application areas
+
+The current development branch includes code for:
+
+- Public product catalogue and product detail pages.
+- Admin login/session handling, role checks and login rate limiting.
+- Product management and supplier/sourcing management APIs.
+- Public checkout and order creation with server-side price lookup, idempotency and transactional stock reservation.
+- Admin order listing and controlled order status updates.
+- Audit logging for sensitive administrative and order operations.
+- Payment-attempt/event persistence, provider initialization, webhook handling and expiry reconciliation foundations.
+
+These are implementation claims based on repository contents, not a statement that the system has passed production acceptance testing. The project is not yet approved for production launch.
+
+## Important data and security rules
+
+- Public catalogue responses must include published products only.
+- Supplier sourcing costs and supplier-private details must never be exposed through public APIs.
+- Order totals must be calculated from database prices, never trusted from browser-submitted totals.
+- Payment status must not become `PAID` from a browser redirect or an unverified provider message.
+- Every payment success must be confirmed by the provider and checked against the exact order reference, amount and currency.
+- Live payment processing remains disabled. Use sandbox/test credentials only.
+- Keep database credentials, provider secrets and reconciliation secrets in environment variables or the deployment secret manager. Never commit real secrets.
 
 ## Catalogue API
 
-The initial read-only catalogue endpoint is available at `GET /api/products`.
+The public catalogue endpoint is `GET /api/products`.
 
 Optional query parameters:
 
-- `q`: case-insensitive search across product name, category and description (maximum 100 characters).
-- `category`: one of the published catalogue categories; defaults to `All`.
+- `q`: search product name, category and description.
+- `category`: filter by a published category.
 
 Examples:
 
@@ -36,74 +64,76 @@ Examples:
 /api/products?q=wireless&category=Electronics
 ```
 
-The endpoint currently reads the demo catalogue in `app/lib/products.ts`. It is deliberately read-only: product administration, persistent storage, stock management and supplier data are not implemented yet. Do not treat the sample products or prices as live offers.
+The database-backed catalogue is defined by the Prisma schema and product services. Do not use demo/sample values as real product offers.
 
-## Development
+## Local development
 
-The initial storefront foundation is being built on the `feature/storefront-foundation` branch. Backend services, authentication, persistent catalog data, payments, shipping integrations and production deployment will be added in later milestones.
+Requirements:
 
-## Local setup
+- Node.js 22
+- PostgreSQL 16 or compatible PostgreSQL
+- npm
+
+1. Copy `.env.example` to `.env`.
+2. Set `DATABASE_URL` to a local development database.
+3. Install dependencies and generate the Prisma client.
+4. Apply migrations and start the development server.
 
 ```bash
 npm install
+npm run db:validate
+npm run db:generate
+npx prisma migrate deploy
 npm run dev
 ```
 
-## Payment integration (sandbox only)
+Useful validation commands:
 
-Payment initialization is server-side at `POST /api/payments/initialize`.
-The request requires an `Idempotency-Key` header and a JSON body containing
-`orderId`, `provider` (`SSLCOMMERZ` or `STRIPE`) and the order customer's
-`customerEmail`. The amount and currency always come from the saved order;
-client-supplied prices are never accepted.
+```bash
+npm run typecheck
+npm test
+npm run lint
+npm run build
+```
 
-Provider/currency pairing is enforced:
-- SSLCommerz: BDT orders, hosted checkout.
-- Stripe: USD orders, PaymentIntent client secret.
+Never point local development or tests at a production database.
 
-Configure the environment variables in `.env.example` using sandbox/test
-credentials stored in your deployment secret manager. Never commit real keys.
-The public origin and SSLCommerz IPN endpoint must use HTTPS in production.
+## Admin access
+
+Admin authentication and authorization are implemented in the application. Create the first administrator using the repository's `scripts/create-admin.mjs` utility and follow the current admin-access documentation in `docs/admin-access.md`. Do not commit administrator credentials.
+
+## Payment integration — sandbox/test only
+
+Payment initialization is server-side at `POST /api/payments/initialize`. The amount and currency are loaded from the saved order; client-supplied prices are not accepted.
+
+Provider/currency pairing:
+
+- SSLCommerz: BDT orders, hosted checkout, sandbox only.
+- Stripe: USD orders, test-mode PaymentIntents only.
+
+Configure only sandbox/test credentials using `.env.example`. The public origin and SSLCommerz IPN endpoint must use HTTPS in production.
 
 Webhook endpoints:
-- `POST /api/payments/webhooks/sslcommerz`: verifies the transaction with the
-  SSLCommerz sandbox validation API before accepting it.
-- `POST /api/payments/webhooks/stripe`: verifies the raw request body against
-  the Stripe signature, enforces a five-minute timestamp tolerance, and handles
-  succeeded, failed and cancelled PaymentIntents with exact order/amount checks.
 
-A verified success updates the payment attempt, order payment status, unique
-provider event record and audit log in one database transaction. Duplicate
-provider events are acknowledged without applying the payment twice. Cancelled
-orders and amount, currency, merchant-reference or transaction mismatches are
-rejected. Browser return URLs never mark an order as paid.
+- `POST /api/payments/webhooks/sslcommerz`
+- `POST /api/payments/webhooks/stripe`
 
-## Payment expiry and reconciliation
+The implementation includes provider verification, event idempotency, payment-attempt expiry and reconciliation logic. These flows still require successful automated CI and end-to-end sandbox acceptance tests before being relied on operationally.
 
-New payment attempts receive a 30-minute expiry timestamp. A scheduler can call
-`POST /api/payments/reconcile` every five minutes using the
-`Authorization: Bearer <PAYMENT_RECONCILIATION_SECRET>` header. Keep the
-reconciliation secret in the deployment secret manager; never expose it to the
-browser or commit it.
+Payment reconciliation is exposed at `POST /api/payments/reconcile` and requires the configured `PAYMENT_RECONCILIATION_SECRET`. Keep that secret server-side and invoke the endpoint only from a trusted scheduler.
 
-For expired Stripe test-mode intents, reconciliation retrieves the intent
-directly from Stripe. A provider-confirmed success is recorded atomically as
-paid. A cancellable intent is cancelled at Stripe first and is only marked
-cancelled locally after Stripe confirms the cancelled state. Processing,
-unknown, and mismatched provider states remain unresolved for a later retry.
+**Live payments are intentionally disabled.** Do not change provider credentials to live mode or accept real payments until provider account configuration, security review, production integration tests and operational monitoring are complete.
 
-For expired SSLCommerz sandbox attempts, reconciliation queries the merchant
-transaction ID, then validates a single successful result using the separate
-SSLCommerz validation API. It checks the merchant reference, validation ID,
-bank transaction ID, exact BDT amount, currency and risk level before the
-atomic payment update. Its provider event ID is shared with IPN processing so
-a delayed IPN cannot apply the same payment twice. Ambiguous, mismatched,
-failed, and still-pending provider results are not marked paid; they remain
-available for a later check or manual review. Live SSLCommerz reconciliation
-is disabled.
+## Branch integration and CI
 
-The endpoint processes at most 25 expired attempts per provider per call.
+The repository integration review is recorded in `docs/repository-integration-review.md`.
 
-**Live payments are intentionally disabled.** Do not switch provider credentials
-to live mode or accept real payments until live-mode validation, provider
-account configuration, and production integration tests have been completed.
+The payment feature branch contains the storefront branch history plus the payment foundation and is the current superset integration candidate. Do not merge either draft pull request until GitHub Actions is confirmed to run and all required checks pass:
+
+1. Prisma schema validation and migration deployment against fresh PostgreSQL.
+2. TypeScript typecheck.
+3. Automated unit and integration tests.
+4. ESLint.
+5. Production build.
+
+A successful local command or an empty GitHub status response is not evidence of a passing CI run.
