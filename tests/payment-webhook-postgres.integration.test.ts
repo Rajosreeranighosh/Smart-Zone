@@ -9,6 +9,7 @@ import { prisma } from "@/app/lib/prisma";
 import { POST as stripeWebhook } from "@/app/api/payments/webhooks/stripe/route";
 import { handleSslCommerzIpn } from "@/app/lib/payment-webhooks";
 import { reconcileExpiredPaymentAttempts } from "@/app/lib/payment-reconciliation";
+import { POST as reconcileRoute } from "@/app/api/payments/reconcile/route";
 
 const databaseAvailable = Boolean(process.env.DATABASE_URL);
 const orderIds: string[] = [];
@@ -18,6 +19,7 @@ const oldStripeKey = process.env.STRIPE_SECRET_KEY;
 const oldSslStoreId = process.env.SSLCOMMERZ_STORE_ID;
 const oldSslStorePassword = process.env.SSLCOMMERZ_STORE_PASSWORD;
 const oldSslMode = process.env.SSLCOMMERZ_MODE;
+const oldReconciliationSecret = process.env.PAYMENT_RECONCILIATION_SECRET;
 const webhookSecret = "whsec_postgres_integration_test";
 
 afterAll(async () => {
@@ -37,6 +39,8 @@ afterAll(async () => {
   else process.env.SSLCOMMERZ_STORE_PASSWORD = oldSslStorePassword;
   if (oldSslMode === undefined) delete process.env.SSLCOMMERZ_MODE;
   else process.env.SSLCOMMERZ_MODE = oldSslMode;
+  if (oldReconciliationSecret === undefined) delete process.env.PAYMENT_RECONCILIATION_SECRET;
+  else process.env.PAYMENT_RECONCILIATION_SECRET = oldReconciliationSecret;
   await prisma.$disconnect();
 });
 
@@ -527,4 +531,55 @@ describe.skipIf(!databaseAvailable)("Stripe payment webhook PostgreSQL integrati
       .toMatchObject({ status: OrderStatus.CANCELLED, paymentStatus: PaymentStatus.PENDING });
     expect(await prisma.paymentEvent.count({ where: { orderId: order.id } })).toBe(0);
   });
+  it("keeps SSLCommerz store credentials out of reconciliation responses and application logs", async () => {
+    process.env.SSLCOMMERZ_MODE = "sandbox";
+    process.env.SSLCOMMERZ_STORE_ID = "sandbox-store";
+    const storePassword = "sandbox-secret-do-not-log";
+    process.env.SSLCOMMERZ_STORE_PASSWORD = storePassword;
+    const reconciliationSecret = "reconciliation-test-secret-at-least-32-chars";
+    process.env.PAYMENT_RECONCILIATION_SECRET = reconciliationSecret;
+    const { attempt } = await createPendingPayment(
+      OrderStatus.PENDING, CurrencyCode.BDT, PaymentProvider.SSLCOMMERZ,
+    );
+    await prisma.paymentAttempt.update({
+      where: { id: attempt.id }, data: { expiresAt: new Date(Date.now() - 60_000) },
+    });
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      // Simulate a low-level network error whose message contains the full
+      // request URL, as some HTTP clients and infrastructure layers do.
+      throw new Error("Sandbox request failed: " + String(input));
+    });
+    const logSpies = [
+      vi.spyOn(console, "log").mockImplementation(() => {}),
+      vi.spyOn(console, "info").mockImplementation(() => {}),
+      vi.spyOn(console, "warn").mockImplementation(() => {}),
+      vi.spyOn(console, "error").mockImplementation(() => {}),
+    ];
+    try {
+      const response = await reconcileRoute(new NextRequest("https://shop.example/api/payments/reconcile", {
+        method: "POST",
+        headers: { authorization: "Bearer " + reconciliationSecret },
+      }));
+      expect(response.status).toBe(200);
+      const responseText = await response.text();
+      expect(responseText).not.toContain(storePassword);
+      expect(responseText).not.toContain("store_passwd");
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const requestedUrl = new URL(String(fetchSpy.mock.calls[0]?.[0]));
+      // The current provider REST contract requires this GET query parameter;
+      // infrastructure log redaction remains a separate deployment control.
+      expect(requestedUrl.searchParams.get("store_passwd")).toBe(storePassword);
+      for (const spy of logSpies) {
+        expect(spy).not.toHaveBeenCalled();
+      }
+    } finally {
+      fetchSpy.mockRestore();
+      for (const spy of logSpies) spy.mockRestore();
+      await prisma.paymentAttempt.update({
+        where: { id: attempt.id }, data: { expiresAt: null },
+      });
+    }
+  });
+
 });
