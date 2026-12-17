@@ -33,8 +33,18 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Install dependencies
-        run: npm install
+      - name: Resolve and lock exact dependency versions
+        run: npm install --package-lock-only --ignore-scripts
+      - name: Install from the generated lockfile
+        run: npm ci
+      - name: Preserve generated lockfile for review
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: generated-npm-lockfile
+          path: package-lock.json
+          if-no-files-found: warn
+          retention-days: 7
       - name: Validate Prisma schema
         run: npm run db:validate
       - name: Generate Prisma client
