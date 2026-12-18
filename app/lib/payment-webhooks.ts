@@ -6,6 +6,7 @@ import { CurrencyCode, PaymentAttemptStatus, PaymentProvider, PaymentStatus, Pri
 import { NextRequest } from "next/server";
 import { prisma } from "@/app/lib/prisma";
 import { writeAuditLog } from "@/app/lib/audit-log";
+import { readBoundedBody } from "@/app/lib/request-body";
 
 function requiredEnv(name: string): string {
   const value = process.env[name]?.trim();
@@ -141,8 +142,8 @@ async function applyVerifiedPayment(request: NextRequest, payment: VerifiedPayme
 }
 
 export async function handleSslCommerzIpn(request: NextRequest) {
-  const rawBody = await request.text();
-  if (rawBody.length > 64_000) return { status: 413, body: "Payload too large." };
+  const rawBody = await readBoundedBody(request, 64_000);
+  if (rawBody === null) return { status: 413, body: "Payload too large." };
   const form = new URLSearchParams(rawBody);
   const value = (key: string) => form.get(key) ?? "";
   const validationId = value("val_id");
@@ -397,8 +398,8 @@ async function applyFailedPayment(request: NextRequest, payment: {
 }
 
 export async function handleStripeWebhook(request: NextRequest) {
-  const rawBody = await request.text();
-  if (rawBody.length > 256_000) return { status: 413, body: "Payload too large." };
+  const rawBody = await readBoundedBody(request, 256_000);
+  if (rawBody === null) return { status: 413, body: "Payload too large." };
   const signature = request.headers.get("stripe-signature") ?? "";
   const secret = requiredEnv("STRIPE_WEBHOOK_SECRET");
   if (!verifyStripeWebhookSignature(rawBody, signature, secret)) {
