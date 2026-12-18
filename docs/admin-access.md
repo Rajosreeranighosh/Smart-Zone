@@ -1,19 +1,19 @@
 # Admin access and catalogue API
 
-This milestone provides server-side admin access plus a protected browser dashboard at `/admin`. The dashboard supports staff sign-in, product creation as DRAFT, product status changes, and an ADMIN-only recent audit-log view. The public storefront catalogue still uses sample in-memory data and is not yet connected to PostgreSQL.
+This document describes the current PostgreSQL-backed Smart Zone admin, catalogue, supplier-sourcing, order, and audit APIs on `feature/payment-foundation`. The browser dashboard at `/admin` supports staff sign-in and operational management. Customer-facing catalogue responses expose only published products and an explicit public-field allowlist; supplier costs and sourcing data remain private to authorized catalog staff.
 
 ## Environment
 
-Set `DATABASE_URL` to the PostgreSQL connection string. Apply the Prisma schema to the database before using the admin endpoints:
+Set `DATABASE_URL` to the PostgreSQL connection string. Apply the reviewed Prisma migrations and generate the Prisma client:
 
 ```sh
-npm install
+npm ci
 npx prisma validate
 npx prisma generate
-npx prisma db push
+npx prisma migrate deploy
 ```
 
-For production, use reviewed Prisma migrations rather than relying on `db push` for ongoing schema changes.
+Use a disposable PostgreSQL database for migration and integration-test verification. Do not use `prisma db push` as a production migration strategy.
 
 ## Provision the first administrator
 
@@ -28,42 +28,59 @@ node scripts/create-admin.mjs
 
 The script stores a salted scrypt password hash. Re-running it for the same email resets that account's password and role to ADMIN; protect access to the deployment environment accordingly.
 
-## Admin dashboard\n\nOpen `/admin` to sign in. The dashboard loads the authenticated profile from `GET /api/admin/auth/me`, shows catalogue counts, lets ADMIN and CATALOG_MANAGER users create products and change product status, and exposes recent audit records to ADMIN users only. New products remain DRAFT until explicitly published. The dashboard is a management interface, not a customer checkout or order-management system.\n\n## Authentication endpoints
+## Admin dashboard
+
+Open `/admin` to sign in. The dashboard provides authenticated admin access and management views for catalogue products and orders. Product creation starts in DRAFT; publication is an explicit privileged action. Order status changes are controlled by the server-side workflow, with inventory and audit handling enforced by the API. Supplier sourcing is exposed through protected APIs and must not be treated as public storefront data.
+
+## Authentication endpoints
 
 - `POST /api/admin/auth/login` — accepts JSON `{ "email": "...", "password": "..." }`; sets a 12-hour, HttpOnly, SameSite=Strict session cookie.
 - `POST /api/admin/auth/logout` — revokes the current session and clears the cookie.
 - `GET /api/admin/auth/me` — returns the authenticated user or 401.
 
-Session tokens are random, stored only as SHA-256 hashes in `AdminSession`, and checked against expiry, revocation, and active user status on each request. Passwords use Node.js scrypt. Failed logins are throttled in PostgreSQL by a SHA-256 key derived from the normalized email and the client IP supplied by the trusted reverse proxy (`X-Real-IP`). Five failed attempts within 15 minutes trigger a 15-minute block; a successful login clears that key. Responses use HTTP 429 with `Retry-After` while blocked. Configure the proxy to overwrite `X-Real-IP`; without that header, attempts are still throttled per account but not separated by client IP.
+Session tokens are random, stored only as SHA-256 hashes in `AdminSession`, and checked against expiry, revocation, and active user status on each request. Passwords use Node.js scrypt. Failed logins are throttled in PostgreSQL by a SHA-256 key derived from the normalized email and the client IP supplied by the trusted reverse proxy (`X-Real-IP`). Five failed attempts within 15 minutes trigger a 15-minute block; a successful login clears that key. Responses use HTTP 429 with `Retry-After` while blocked. Configure the proxy to overwrite `X-Real-IP`; without that header, attempts are still throttled per account but not separated by client IP. Verify this behavior in the actual hosting environment and do not trust client-supplied forwarding headers.
 
-## Product administration endpoints
+## Product and public catalogue endpoints
 
-Only ADMIN and CATALOG_MANAGER roles can access these endpoints:
+Only ADMIN and CATALOG_MANAGER roles can access product administration endpoints:
 
-- `GET /api/admin/products` — returns up to 100 products, with prices serialized as integer minor-unit strings.
-- `POST /api/admin/products` — creates a DRAFT product and its initial BDT or USD price. Supply `name`, `description`, `category`, `amountMinor` (integer), and `currency`; `slug` is optional.
-- `PATCH /api/admin/products/:id` — updates name, description, category, and/or status.
+- `GET /api/admin/products` — returns admin product records with prices serialized as integer minor-unit strings.
+- `POST /api/admin/products` — creates a DRAFT product and its initial BDT or USD price.
+- `PATCH /api/admin/products/:id` — updates supported product fields and/or publication status.
+- `GET /api/products` — returns only PUBLISHED products, with bounded search/category filters and an explicit public response selection.
 
-Supplier offers and supplier costs are deliberately excluded from API selections and responses. New products start as DRAFT; publishing is an explicit status change.
+Public product responses include product identity, descriptive fields, prices, and image metadata only. Supplier offers, sourcing costs, inventory internals, audit records, user data, and authentication data are not selected for public responses. Keep this allowlist explicit when extending the API.
 
 ## Supplier and sourcing endpoints
 
 ADMIN and CATALOG_MANAGER users can manage supplier records and private sourcing offers:
 
-- `GET /api/admin/suppliers` — lists up to 200 suppliers and offer counts; it does not return supplier unit costs.
+- `GET /api/admin/suppliers` — lists suppliers and offer counts; it does not return supplier unit costs.
 - `POST /api/admin/suppliers` — creates a supplier with a required name and optional contact email and HTTP(S) website.
 - `PATCH /api/admin/suppliers/:id` — updates supplier name, contact details, website, or active status. Suppliers are deactivated rather than deleted so historical sourcing references remain intact.
-- `GET /api/admin/supplier-offers` — lists up to 200 sourcing offers; optional `productId` and `supplierId` filters are supported. This endpoint includes supplier unit costs and is restricted to catalog staff.
+- `GET /api/admin/supplier-offers` — lists sourcing offers; optional `productId` and `supplierId` filters are supported. This endpoint includes supplier unit costs and is restricted to catalog staff.
 - `POST /api/admin/supplier-offers` — records a product/supplier SKU, unit cost in integer minor units, currency, and optional estimated lead time. Offers can only be attached to an existing product and active supplier. Duplicate supplier SKUs for one supplier return HTTP 409.
 
 Supplier creation, supplier updates, and sourcing-offer creation are written to the audit log in the same database transaction as the mutation. Audit metadata intentionally excludes unit cost values. These endpoints are private admin APIs; supplier and sourcing data are not exposed by public catalogue endpoints.
 
+## Order management
+
+Customer orders are created through the public order API. Protected admin order endpoints provide bounded listing/search/filtering and order detail, with controlled status transitions. Cancellation and stock-reservation release are handled transactionally; duplicate cancellation and invalid transitions are rejected. Payment status is independent from fulfillment status and must not be set to PAID by an admin status change or browser redirect; only verified provider settlement may mark an order paid.
+
 ## Audit logging
 
-Product creation and updates now write server-side `AuditLog` records containing the acting user, action, product ID, changed field names, timestamp, and limited request context (trusted `X-Real-IP` and a truncated user-agent). Passwords, session tokens, supplier costs, and full request bodies are not recorded. Audit rows remain after an administrator is deleted; the actor reference becomes null. The migration is `20261130210000_add_audit_logs`.
+Sensitive administrative mutations and authentication events write server-side `AuditLog` records. Audit metadata is deliberately limited: it must not contain passwords, session tokens, supplier unit costs, payment credentials, full request bodies, or provider secrets. Supplier-offer audit records omit cost values. `GET /api/admin/audit-logs` is restricted to ADMIN users and supports bounded cursor pagination and exact filters. Protect audit responses and backups because records can contain operational metadata, including request IP and user-agent information.
 
-`GET /api/admin/audit-logs` is now available to ADMIN users only. It supports cursor pagination (`limit` 1–100 and `cursor`) and exact `action` / `entityType` filters. It returns actor identity and request IP/user-agent metadata; protect this endpoint and its responses accordingly. Login successes, failed credential attempts (including the attempt that triggers a rate-limit block), logout, product creation, and product updates are recorded. Repeated requests during an active login block are deliberately not logged individually to prevent audit-log flooding. Login session creation and its success event, logout session revocation and its event, and product mutations and their events are committed atomically. The dashboard currently displays the latest 50 audit records. Advanced filtering, cursor-based paging controls, retention policy, export, and alerting remain future work. Restrict direct database access and backups because audit records can contain operational metadata.
+## Request and deployment hardening
 
-## Production hardening still required
+JSON mutation endpoints use streaming bounded request-body reads and return HTTP 413 when configured limits are exceeded. Application limits do not replace request-size limits at the hosting platform, reverse proxy, or load balancer.
 
-Before exposing admin login publicly, add audit coverage for other sensitive actions, define retention and export controls, add security monitoring and alerting, and perform deployment-specific trusted-proxy validation. Automated unit tests cover the current authentication primitives and login/logout route behavior, but a production database integration test suite is still required. Configure HTTPS at the deployment edge and apply the new `login_rate_limits` table using the included SQL migration after the existing Prisma tables are provisioned (or sync the complete Prisma schema during initial development setup). The repository still has no complete baseline migration history, no production database has been provisioned, and this foundation has not been penetration-tested.
+Before exposing admin login publicly:
+- Configure HTTPS at the deployment edge and verify secure cookies in production.
+- Configure a trusted reverse proxy to overwrite `X-Real-IP`; validate the observed address and login throttling from the deployed environment.
+- Apply hosting/reverse-proxy request-size limits consistent with application limits.
+- Restrict direct database access and backups.
+- Define audit retention, export, monitoring, and alerting controls.
+- Perform deployment-specific security testing and an independent review.
+
+The repository CI verifies locked dependencies, Prisma schema/client generation, fresh PostgreSQL migrations, typecheck, security tests, lint, and production build. CI does not prove deployment configuration, provider behavior, or infrastructure logging controls. Payment processing remains sandbox/test-only; live payments are disabled pending the separate payment release-acceptance checklist.
