@@ -33,7 +33,7 @@ afterAll(async () => {
   await prisma.$disconnect();
 });
 
-async function createUnpaidOrder() {
+async function createUnpaidOrder(currency: CurrencyCode = CurrencyCode.USD) {
   const suffix = Date.now() + "-" + Math.random().toString(36).slice(2);
   const order = await prisma.order.create({
     data: {
@@ -41,7 +41,7 @@ async function createUnpaidOrder() {
       customerName: "Concurrency Test",
       customerEmail: "concurrency@example.test",
       customerPhone: "+8801700000000",
-      currency: CurrencyCode.USD,
+      currency,
       paymentStatus: PaymentStatus.UNPAID,
       subtotalMinor: 2599n,
       shippingMinor: 0n,
@@ -56,7 +56,7 @@ async function createUnpaidOrder() {
   return order;
 }
 
-function request(orderId: string, idempotencyKey: string) {
+function request(orderId: string, idempotencyKey: string, provider: "STRIPE" | "SSLCOMMERZ" = "STRIPE") {
   return new NextRequest("https://shop.example/api/payments/initialize", {
     method: "POST",
     headers: {
@@ -66,7 +66,7 @@ function request(orderId: string, idempotencyKey: string) {
     },
     body: JSON.stringify({
       orderId,
-      provider: "STRIPE",
+      provider,
       customerEmail: "concurrency@example.test",
     }),
   });
@@ -93,6 +93,29 @@ describe.skipIf(!databaseAvailable)("Payment-attempt concurrency PostgreSQL inte
     expect(attempts).toHaveLength(1);
     expect(attempts[0].status).toBe(PaymentAttemptStatus.PENDING);
     expect(attempts[0].providerSessionId).toBeTruthy();
+  });
+
+  it("does not create a second SSLCommerz session after an ambiguous provider timeout", async () => {
+    vi.mocked(createProviderSession).mockClear();
+    vi.mocked(createProviderSession).mockRejectedValueOnce(new Error("provider request timed out"));
+    const order = await createUnpaidOrder(CurrencyCode.BDT);
+    const key = "sslcommerz-timeout-recovery-key";
+
+    const first = await initializePayment(request(order.id, key, "SSLCOMMERZ"));
+    expect(first.status).toBe(503);
+
+    const attempt = await prisma.paymentAttempt.findUnique({ where: { idempotencyKey: key } });
+    expect(attempt).not.toBeNull();
+    if (!attempt) throw new Error("Expected the payment reservation to exist");
+    attemptIds.push(attempt.id);
+    expect(attempt.status).toBe(PaymentAttemptStatus.PENDING);
+    expect(attempt.providerSessionId).toBeNull();
+    expect(attempt.expiresAt).not.toBeNull();
+    expect(attempt.expiresAt!.getTime()).toBeGreaterThan(Date.now());
+
+    const retry = await initializePayment(request(order.id, key, "SSLCOMMERZ"));
+    expect(retry.status).toBe(409);
+    expect(vi.mocked(createProviderSession)).toHaveBeenCalledTimes(1);
   });
 
   it("enforces the active-attempt invariant at the database level under concurrent inserts", async () => {
