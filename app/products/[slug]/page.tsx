@@ -24,7 +24,8 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
         <section className="empty-state" role="alert">
           <h1>Product temporarily unavailable</h1>
           <p>We’re having trouble connecting to the catalogue. Please try again in a moment.</p>
-          <Link className="primary-button" href="/">Return to SMART ZONE <span>↗</span></Link>
+          <Link className="primary-button" href={`/products/${encodeURIComponent(slug)}`}>Try again <span>↻</span></Link>
+          <p><Link href="/">Return to SMART ZONE</Link></p>
         </section>
       </main>
     );
