@@ -4,27 +4,44 @@ This document records the deployment controls required before any real payment c
 
 ## SSLCommerz reconciliation credential handling
 
-The reconciliation implementation currently uses SSLCommerz's documented REST transaction-query API. The v4 developer documentation specifies HTTP GET for the transaction-query endpoints and lists `store_passwd` as a required request parameter:
+The current reconciliation implementation uses SSLCommerz's REST transaction-query API. The official v4 reference documents HTTP GET for the REST transaction-query endpoint and requires `store_passwd` as a request parameter:
 
 - https://developer.sslcommerz.com/doc/v4/
 
-That REST contract places the credential in the query string. Query strings can be recorded by reverse proxies, hosting access logs, APM agents, outbound HTTP diagnostics, and support traces even when application code does not log them.
+The official SSLCommerz Developers documentation also lists SOAP POST alternatives for the validation and transaction-query operations, including:
 
-The older v3.5 documentation describes SOAP POST alternatives for validation and transaction-query methods. The current v4 documentation reviewed for this project does not document the SOAP alternative. Do not switch to a guessed SOAP envelope or assume the older contract is supported by the v4 integration. Obtain current provider confirmation and validate the exact WSDL/operation against sandbox before changing the transport.
+- Transaction query by transaction ID: `checkMerchantTransId(tran_id, Store_Id, store_Passwd, v, Format)`
+- Transaction query by session ID: `checkSsessionKey(sessionkey, Store_Id, store_Passwd, v, Format)`
+- SOAP endpoint pattern: `/validator/api/merchantTransIDvalidationAPI.php?wsdl`
 
-### Required deployment controls
+Reference: https://developer.sslcommerz.com/docs.html
 
-Before any live SSLCommerz credentials are introduced:
+This is a documented candidate for keeping the password in the SOAP request body rather than the URL. However, the general Developers page and the v4 REST reference do not, by themselves, prove the exact SOAP contract is enabled for this merchant's v4 sandbox account. Do not implement a guessed SOAP envelope or switch production transport based only on the method listing.
 
-1. Configure every proxy, load balancer, hosting platform, APM tool, and outbound HTTP diagnostic system to redact the `store_passwd` query parameter. Prefer logging only the path and an allowlisted set of non-secret query parameters.
-2. Disable verbose request-target logging for the SSLCommerz reconciliation outbound request wherever full redaction cannot be guaranteed.
-3. Do not log full request URLs, request options, environment variables, or provider credentials in application code or exception reports.
-4. Keep reconciliation errors generic. Do not return provider response bodies or request URLs to customers or administrators.
-5. Restrict sandbox and live store credentials to server-side secrets. Never place them in browser bundles, public environment variables, audit metadata, or Git.
-6. Rotate the store password promptly if it appears in any proxy, APM, CI, support, or application log.
-7. Verify these controls with a deliberately fake credential in a staging log-capture test before onboarding production credentials.
+### Required provider/sandbox verification
 
-The current application catches reconciliation-provider errors and returns generic failure counts; the reconciliation route also returns a generic 503 response. These application-level safeguards do not replace infrastructure log redaction.
+Before adopting SOAP:
+
+1. Obtain confirmation from SSLCommerz support that the listed SOAP transaction-query operation is supported for the merchant's current v4 integration and sandbox account.
+2. Obtain or retrieve the exact WSDL and verify the operation name, namespace, argument order/types, endpoint, TLS requirements, and response schema.
+3. Make a sandbox-only request using a disposable test credential and a known test transaction.
+4. Confirm the password is sent only in the SOAP body and does not appear in the URL, redirects, exception text, or captured diagnostics.
+5. Validate returned transaction ID, validation ID, amount, currency, and status against the existing reconciliation acceptance rules.
+6. Add automated contract/regression tests with mocked SOAP responses and a sandbox evidence record before changing the production code path.
+7. Keep the existing REST query path disabled for any environment where query-string logging cannot be ruled out, unless infrastructure redaction has been verified end-to-end.
+
+### Infrastructure log controls
+
+Even after a SOAP transport is adopted, verify that no credentials or sensitive request bodies are retained by:
+
+1. Reverse proxies and load balancers.
+2. Hosting/platform request logs and function traces.
+3. APM spans, error traces, outbound HTTP diagnostics, and support/debug exports.
+4. CI logs and application exception reports.
+
+Use a deliberately fake, unique canary value in staging (never a real merchant password). Exercise reconciliation through the complete production-equivalent path and inspect actual captured logs. Verify the canary is absent. Prefer suppressing full outbound request targets and request bodies rather than relying on ad-hoc redaction. Rotate any credential that appears in any log or trace.
+
+The application catches reconciliation-provider errors and returns generic failure counts; the reconciliation route also returns a generic 503 response. These application-level safeguards do not replace infrastructure log redaction.
 
 ## Payment mode safety
 
@@ -36,4 +53,4 @@ The current application catches reconciliation-provider errors and returns gener
 
 ## Review status
 
-The PostgreSQL concurrency migration and integration tests are in place. The lockfile is committed on `feature/payment-foundation`. The SSLCommerz URL-credential risk remains a deployment/security acceptance item until the exact provider transport and all infrastructure log-redaction controls have been verified. Do not enable live payments or merge this draft PR on the basis of CI success alone.
+The PostgreSQL concurrency migration and integration tests are in place. The lockfile is committed on `feature/payment-foundation`. The SSLCommerz query-string credential risk remains an open acceptance item until either (a) the documented SOAP operation is confirmed and sandbox-tested for the current v4 merchant integration, or (b) end-to-end infrastructure redaction is verified using a fake canary. Do not enable live payments or merge this draft PR on the basis of CI success alone.
