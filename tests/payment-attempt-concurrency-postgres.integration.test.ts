@@ -209,6 +209,48 @@ describe.skipIf(!databaseAvailable)("Payment-attempt concurrency PostgreSQL inte
     }
   });
 
+  it("does not treat undocumented SSLCommerz query statuses as terminal", async () => {
+    const order = await createUnpaidOrder(CurrencyCode.BDT);
+    const suffix = Date.now() + "-" + Math.random().toString(36).slice(2);
+    const attempt = await prisma.paymentAttempt.create({
+      data: {
+        orderId: order.id, provider: PaymentProvider.SSLCOMMERZ,
+        status: PaymentAttemptStatus.PENDING, amountMinor: order.totalMinor,
+        currency: CurrencyCode.BDT, merchantReference: "SZ-SSL-UNKNOWN-" + suffix,
+        idempotencyKey: "ssl-unknown-status-" + suffix,
+        expiresAt: new Date(Date.now() - 60_000),
+      },
+    });
+    attemptIds.push(attempt.id);
+
+    const originalFetch = global.fetch;
+    const originalEnv = {
+      mode: process.env.SSLCOMMERZ_MODE,
+      storeId: process.env.SSLCOMMERZ_STORE_ID,
+      password: process.env.SSLCOMMERZ_STORE_PASSWORD,
+    };
+    process.env.SSLCOMMERZ_MODE = "sandbox";
+    process.env.SSLCOMMERZ_STORE_ID = "sandbox-store";
+    process.env.SSLCOMMERZ_STORE_PASSWORD = "sandbox-password";
+    global.fetch = vi.fn(async () => new Response(JSON.stringify({
+      APIConnect: "DONE",
+      element: [{ tran_id: attempt.merchantReference, status: "CANCELLED" }],
+    }), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
+
+    try {
+      const result = await reconcileExpiredPaymentAttempts(new NextRequest("https://shop.example/api/payments/reconcile"));
+      expect(result.pending).toBe(1);
+      const savedAttempt = await prisma.paymentAttempt.findUnique({ where: { id: attempt.id } });
+      expect(savedAttempt?.status).toBe(PaymentAttemptStatus.PENDING);
+      expect(await prisma.paymentEvent.count({ where: { orderId: order.id } })).toBe(0);
+    } finally {
+      global.fetch = originalFetch;
+      if (originalEnv.mode === undefined) delete process.env.SSLCOMMERZ_MODE; else process.env.SSLCOMMERZ_MODE = originalEnv.mode;
+      if (originalEnv.storeId === undefined) delete process.env.SSLCOMMERZ_STORE_ID; else process.env.SSLCOMMERZ_STORE_ID = originalEnv.storeId;
+      if (originalEnv.password === undefined) delete process.env.SSLCOMMERZ_STORE_PASSWORD; else process.env.SSLCOMMERZ_STORE_PASSWORD = originalEnv.password;
+    }
+  });
+
   it("enforces the active-attempt invariant at the database level under concurrent inserts", async () => {
     const order = await createUnpaidOrder();
     const suffix = Date.now() + "-" + Math.random().toString(36).slice(2);
