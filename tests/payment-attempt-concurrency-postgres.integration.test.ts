@@ -13,6 +13,7 @@ vi.mock("@/app/lib/payment-providers", () => ({
 
 import { prisma } from "@/app/lib/prisma";
 import { POST as initializePayment } from "@/app/api/payments/initialize/route";
+import { handleSslCommerzIpn } from "@/app/lib/payment-webhooks";
 import { createProviderSession } from "@/app/lib/payment-providers";
 import { reconcileExpiredPaymentAttempts } from "@/app/lib/payment-reconciliation";
 
@@ -279,4 +280,68 @@ describe.skipIf(!databaseAvailable)("Payment-attempt concurrency PostgreSQL inte
     expect(attempts).toHaveLength(1);
     expect(attempts[0].status).toBe(PaymentAttemptStatus.CREATED);
   });
+
+  it("preserves an SSLCommerz success webhook that arrives before session persistence", async () => {
+    vi.mocked(createProviderSession).mockClear();
+    const order = await createUnpaidOrder(CurrencyCode.BDT);
+    const key = "sslcommerz-early-webhook-key";
+    const originalFetch = global.fetch;
+    const originalEnv = {
+      mode: process.env.SSLCOMMERZ_MODE,
+      storeId: process.env.SSLCOMMERZ_STORE_ID,
+      password: process.env.SSLCOMMERZ_STORE_PASSWORD,
+    };
+    process.env.SSLCOMMERZ_MODE = "sandbox";
+    process.env.SSLCOMMERZ_STORE_ID = "sandbox-store";
+    process.env.SSLCOMMERZ_STORE_PASSWORD = "sandbox-password";
+    global.fetch = vi.fn(async () => new Response(JSON.stringify({
+      status: "VALID",
+      tran_id: currentMerchantReference,
+      bank_tran_id: "bank-early-" + order.id,
+      amount: "25.99",
+      currency: "BDT",
+      risk_level: "0",
+    }), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
+
+    let currentMerchantReference = "";
+    vi.mocked(createProviderSession).mockImplementationOnce(async ({ merchantReference }) => {
+      currentMerchantReference = merchantReference;
+      const body = new URLSearchParams({
+        val_id: "validation-early-" + order.id,
+        tran_id: merchantReference,
+      }).toString();
+      const ipn = await handleSslCommerzIpn(new NextRequest("https://shop.example/api/payments/webhooks/sslcommerz", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body,
+      }));
+      expect(ipn.status).toBe(200);
+      return {
+        providerSessionId: "ssl-session-early-" + order.id,
+        redirectUrl: "https://sandbox.sslcommerz.com/gateway/early",
+      };
+    });
+
+    try {
+      const response = await initializePayment(request(order.id, key, "SSLCOMMERZ"));
+      expect(response.status).toBe(200);
+      const attempt = await prisma.paymentAttempt.findUnique({ where: { idempotencyKey: key } });
+      attemptIds.push(attempt!.id);
+      expect(attempt).toMatchObject({
+        status: PaymentAttemptStatus.SUCCEEDED,
+        providerTransactionId: "bank-early-" + order.id,
+        providerSessionId: null,
+      });
+      expect(await prisma.order.findUnique({ where: { id: order.id }, select: { paymentStatus: true } }))
+        .toMatchObject({ paymentStatus: PaymentStatus.PAID });
+      expect(await prisma.paymentEvent.count({ where: { orderId: order.id } })).toBe(1);
+      expect(await prisma.auditLog.count({ where: { entityType: "order", entityId: order.id, action: "payment.succeeded" } })).toBe(1);
+    } finally {
+      global.fetch = originalFetch;
+      if (originalEnv.mode === undefined) delete process.env.SSLCOMMERZ_MODE; else process.env.SSLCOMMERZ_MODE = originalEnv.mode;
+      if (originalEnv.storeId === undefined) delete process.env.SSLCOMMERZ_STORE_ID; else process.env.SSLCOMMERZ_STORE_ID = originalEnv.storeId;
+      if (originalEnv.password === undefined) delete process.env.SSLCOMMERZ_STORE_PASSWORD; else process.env.SSLCOMMERZ_STORE_PASSWORD = originalEnv.password;
+    }
+  });
+
 });
