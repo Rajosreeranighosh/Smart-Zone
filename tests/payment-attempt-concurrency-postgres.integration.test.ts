@@ -294,6 +294,7 @@ describe.skipIf(!databaseAvailable)("Payment-attempt concurrency PostgreSQL inte
     process.env.SSLCOMMERZ_MODE = "sandbox";
     process.env.SSLCOMMERZ_STORE_ID = "sandbox-store";
     process.env.SSLCOMMERZ_STORE_PASSWORD = "sandbox-password";
+    let currentMerchantReference = "";
     global.fetch = vi.fn(async () => new Response(JSON.stringify({
       status: "VALID",
       tran_id: currentMerchantReference,
@@ -302,8 +303,6 @@ describe.skipIf(!databaseAvailable)("Payment-attempt concurrency PostgreSQL inte
       currency: "BDT",
       risk_level: "0",
     }), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
-
-    let currentMerchantReference = "";
     vi.mocked(createProviderSession).mockImplementationOnce(async ({ merchantReference }) => {
       currentMerchantReference = merchantReference;
       const body = new URLSearchParams({
