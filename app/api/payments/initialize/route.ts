@@ -103,7 +103,13 @@ export async function POST(request: NextRequest) {
     const paymentAttempt = attempt;
     const claim = await prisma.paymentAttempt.updateMany({
       where: { id: paymentAttempt.id, status: PaymentAttemptStatus.CREATED },
-      data: { status: PaymentAttemptStatus.PENDING },
+      data: {
+        status: PaymentAttemptStatus.PENDING,
+        // Start the expiry clock before contacting the provider. If the request
+        // times out after the provider creates a session, reconciliation can
+        // still query SSLCommerz by the stable merchant reference.
+        expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+      },
     });
     if (claim.count !== 1) return error("This payment attempt is already being initialized.", 409);
 
@@ -149,8 +155,18 @@ export async function POST(request: NextRequest) {
   } catch (cause) {
     const retryKey = request.headers.get("idempotency-key")?.trim();
     if (retryKey) {
+      // Stripe honors the same idempotency key for PaymentIntent creation, so
+      // a retry can safely recover the original response. SSLCommerz has no
+      // confirmed idempotency contract: preserve its pending reservation and
+      // let reconciliation query the stable merchant reference instead of
+      // risking a second hosted checkout session.
       await prisma.paymentAttempt.updateMany({
-        where: { idempotencyKey: retryKey, status: PaymentAttemptStatus.PENDING, providerSessionId: null },
+        where: {
+          idempotencyKey: retryKey,
+          provider: PaymentProvider.STRIPE,
+          status: PaymentAttemptStatus.PENDING,
+          providerSessionId: null,
+        },
         data: { status: PaymentAttemptStatus.CREATED },
       }).catch(() => undefined);
     }
