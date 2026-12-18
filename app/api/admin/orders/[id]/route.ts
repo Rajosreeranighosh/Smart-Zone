@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { readBoundedBody } from "@/app/lib/request-body";
 import { OrderStatus, PaymentStatus, Prisma, UserRole } from "@prisma/client";
 import { requireAdminRole } from "@/app/lib/admin-auth";
 import { writeAuditLog } from "@/app/lib/audit-log";
@@ -76,8 +77,10 @@ export async function PATCH(request: NextRequest, context: Context) {
   const { id } = await context.params;
   if (!id || id.length > 64) return NextResponse.json({ error: "Invalid order ID." }, { status: 400 });
 
+  const rawBody = await readBoundedBody(request, 16000);
+  if (rawBody === null) return NextResponse.json({ error: "Request body is too large." }, { status: 413 });
   let payload: unknown;
-  try { payload = await request.json(); } catch {
+  try { payload = JSON.parse(rawBody); } catch {
     return NextResponse.json({ error: "Request body must be valid JSON." }, { status: 400 });
   }
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
