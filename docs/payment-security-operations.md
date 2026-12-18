@@ -8,15 +8,15 @@ The current reconciliation implementation uses SSLCommerz's REST transaction-que
 
 - https://developer.sslcommerz.com/doc/v4/
 
-The official SSLCommerz Developers documentation also lists SOAP POST alternatives for the validation and transaction-query operations, including:
+The older general Developers documentation (labelled **Documentation v3.5**, last updated September 22, 2017) lists SOAP POST alternatives for transaction query, including `checkMerchantTransId(...)` and `checkSsessionKey(...)`, with a WSDL endpoint pattern at `/validator/api/merchantTransIDvalidationAPI.php?wsdl`:
 
-- Transaction query by transaction ID: `checkMerchantTransId(tran_id, Store_Id, store_Passwd, v, Format)`
-- Transaction query by session ID: `checkSsessionKey(sessionkey, Store_Id, store_Passwd, v, Format)`
-- SOAP endpoint pattern: `/validator/api/merchantTransIDvalidationAPI.php?wsdl`
+- https://developer.sslcommerz.com/docs.html
 
-Reference: https://developer.sslcommerz.com/docs.html
+However, this is legacy v3.5 documentation, not evidence that SOAP transaction-query is supported by the current v4 integration. The current v4 reference documents the REST transaction-query endpoint as GET with `store_passwd` as a request parameter and does not document a SOAP transaction-query contract:
 
-This is a documented candidate for keeping the password in the SOAP request body rather than the URL. However, the general Developers page and the v4 REST reference do not, by themselves, prove the exact SOAP contract is enabled for this merchant's v4 sandbox account. Do not implement a guessed SOAP envelope or switch production transport based only on the method listing.
+- https://developer.sslcommerz.com/doc/v4/
+
+Treat SOAP only as an unverified question for SSLCommerz support—not as an approved or currently documented v4 alternative. Do not implement a guessed SOAP envelope or switch transport based on the legacy method listing.
 
 ### Required provider/sandbox verification
 
