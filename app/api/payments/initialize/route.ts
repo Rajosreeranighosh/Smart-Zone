@@ -121,30 +121,56 @@ export async function POST(request: NextRequest) {
     });
 
     await prisma.$transaction(async (tx) => {
-      await tx.paymentAttempt.update({
-        where: { id: paymentAttempt.id },
-        data: {
+      // A provider notification can arrive immediately after the provider
+      // creates the session, before this request persists the session ID.
+      // Never overwrite a webhook/reconciliation result that already settled
+      // the attempt while the provider call was in flight.
+      const finalized = await tx.paymentAttempt.updateMany({
+        where: {
+          id: paymentAttempt.id,
           status: PaymentAttemptStatus.PENDING,
+          providerTransactionId: null,
+        },
+        data: {
           providerSessionId: session.providerSessionId,
           providerRedirectUrl: session.redirectUrl || null,
           expiresAt: new Date(Date.now() + 30 * 60 * 1000),
         },
       });
-      await tx.order.update({
-        where: { id: order.id },
-        data: { paymentStatus: "PENDING" },
+      if (finalized.count === 1) {
+        const orderChanged = await tx.order.updateMany({
+          where: {
+            id: order.id,
+            paymentStatus: { in: ["UNPAID", "PENDING", "FAILED"] },
+          },
+          data: { paymentStatus: "PENDING" },
+        });
+        if (orderChanged.count !== 1) {
+          throw new Error("Order changed during payment initialization.");
+        }
+        await writeAuditLog(request, {
+          action: "payment.initialized",
+          entityType: "payment_attempt",
+          entityId: paymentAttempt.id,
+          metadata: {
+            orderId: order.id,
+            provider,
+            currency: order.currency,
+            amountMinor: order.totalMinor.toString(),
+          },
+        }, tx);
+        return;
+      }
+
+      const current = await tx.paymentAttempt.findUnique({
+        where: { id: paymentAttempt.id },
+        select: { status: true, providerTransactionId: true },
       });
-      await writeAuditLog(request, {
-        action: "payment.initialized",
-        entityType: "payment_attempt",
-        entityId: paymentAttempt.id,
-        metadata: {
-          orderId: order.id,
-          provider,
-          currency: order.currency,
-          amountMinor: order.totalMinor.toString(),
-        },
-      }, tx);
+      if (current?.status !== PaymentAttemptStatus.SUCCEEDED || !current.providerTransactionId) {
+        throw new Error("Payment attempt changed during provider initialization.");
+      }
+      // The verified webhook already recorded payment success and its audit
+      // event. Leave that terminal state untouched.
     });
 
     return NextResponse.json({ data: {
