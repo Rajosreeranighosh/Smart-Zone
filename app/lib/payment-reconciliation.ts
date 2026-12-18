@@ -162,7 +162,9 @@ async function settleSslCommerzTerminalFailure(request: NextRequest, candidate: 
       || attempt.amountMinor !== candidate.amountMinor || attempt.currency !== CurrencyCode.BDT
       || attempt.order.totalMinor !== candidate.amountMinor || attempt.order.currency !== CurrencyCode.BDT
       || attempt.order.status === "CANCELLED"
-      || ![PaymentStatus.UNPAID, PaymentStatus.PENDING, PaymentStatus.FAILED].includes(attempt.order.paymentStatus)) {
+      || (attempt.order.paymentStatus !== PaymentStatus.UNPAID
+        && attempt.order.paymentStatus !== PaymentStatus.PENDING
+        && attempt.order.paymentStatus !== PaymentStatus.FAILED)) {
       return "stale" as const;
     }
     await tx.paymentEvent.create({ data: {
