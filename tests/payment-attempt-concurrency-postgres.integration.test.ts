@@ -239,7 +239,9 @@ describe.skipIf(!databaseAvailable)("Payment-attempt concurrency PostgreSQL inte
 
     try {
       const result = await reconcileExpiredPaymentAttempts(new NextRequest("https://shop.example/api/payments/reconcile"));
-      expect(result.pending).toBe(1);
+      // Earlier test cases deliberately leave other expired reservations pending;
+      // reconciliation counters cover the whole test database, not just this order.
+      expect(result.pending).toBeGreaterThanOrEqual(1);
       const savedAttempt = await prisma.paymentAttempt.findUnique({ where: { id: attempt.id } });
       expect(savedAttempt?.status).toBe(PaymentAttemptStatus.PENDING);
       expect(await prisma.paymentEvent.count({ where: { orderId: order.id } })).toBe(0);
