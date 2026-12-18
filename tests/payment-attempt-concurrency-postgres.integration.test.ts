@@ -28,6 +28,9 @@ afterAll(async () => {
     await prisma.auditLog.deleteMany({
       where: { entityType: "payment_attempt", entityId: { in: attemptIds } },
     });
+    await prisma.auditLog.deleteMany({
+      where: { entityType: "order", entityId: { in: orderIds } },
+    });
     await prisma.paymentEvent.deleteMany({ where: { orderId: { in: orderIds } } });
     await prisma.order.deleteMany({ where: { id: { in: orderIds } } });
   }
