@@ -4,6 +4,7 @@ import { prisma } from "@/app/lib/prisma";
 import { writeAuditLog } from "@/app/lib/audit-log";
 import { createProviderSession } from "@/app/lib/payment-providers";
 import { newMerchantReference } from "@/app/lib/payment-reference";
+import { readBoundedBody } from "@/app/lib/request-body";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -21,9 +22,11 @@ export async function POST(request: NextRequest) {
     return error("A valid Idempotency-Key header is required.", 400);
   }
 
+  const rawBody = await readBoundedBody(request, 16_000);
+  if (rawBody === null) return error("Request body is too large.", 413);
   let body: unknown;
   try {
-    body = await request.json();
+    body = JSON.parse(rawBody);
   } catch {
     return error("Request body must be valid JSON.", 400);
   }
