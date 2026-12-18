@@ -207,9 +207,12 @@ async function reconcileSslCommerzAttempt(request: NextRequest, candidate: {
     // Provider query states can be non-terminal or newly introduced. Never
     // infer failure from an unfamiliar status; leave matched transactions pending.
     const terminalStatuses = matching.map((item) => String(item.status).trim().toUpperCase());
-    const hasOnlyTerminalFailures = matching.length > 0 && terminalStatuses.every((status) =>
-      ["FAILED", "CANCELLED", "INVALID", "EXPIRED"].includes(status));
-    if (hasOnlyTerminalFailures) {
+    // The official transaction-query API documents FAILED as its failed
+    // transaction state. Do not infer terminality from callback-only or
+    // undocumented values such as CANCELLED, INVALID, or EXPIRED.
+    const hasOnlyDocumentedFailures = matching.length > 0
+      && terminalStatuses.every((status) => status === "FAILED");
+    if (hasOnlyDocumentedFailures) {
       return settleSslCommerzTerminalFailure(request, candidate, terminalStatuses);
     }
     // No matching provider record is inconclusive after an ambiguous timeout.
