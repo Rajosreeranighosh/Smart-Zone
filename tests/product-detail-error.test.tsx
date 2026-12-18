@@ -15,6 +15,8 @@ describe("product detail database failure", () => {
     const html = renderToStaticMarkup(page);
     expect(html).toContain("Product temporarily unavailable");
     expect(html).toContain("try again in a moment");
+    expect(html).toContain('href="/products/sample"');
+    expect(html).toContain("Try again");
     expect(html).toContain('href="/"');
   });
 });
