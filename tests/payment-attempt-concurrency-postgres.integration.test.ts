@@ -14,6 +14,7 @@ vi.mock("@/app/lib/payment-providers", () => ({
 import { prisma } from "@/app/lib/prisma";
 import { POST as initializePayment } from "@/app/api/payments/initialize/route";
 import { createProviderSession } from "@/app/lib/payment-providers";
+import { reconcileExpiredPaymentAttempts } from "@/app/lib/payment-reconciliation";
 
 const databaseAvailable = Boolean(process.env.DATABASE_URL);
 const orderIds: string[] = [];
@@ -116,6 +117,93 @@ describe.skipIf(!databaseAvailable)("Payment-attempt concurrency PostgreSQL inte
     const retry = await initializePayment(request(order.id, key, "SSLCOMMERZ"));
     expect(retry.status).toBe(409);
     expect(vi.mocked(createProviderSession)).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases an expired SSLCommerz attempt only after the provider confirms a terminal failure", async () => {
+    const order = await createUnpaidOrder(CurrencyCode.BDT);
+    await prisma.order.update({ where: { id: order.id }, data: { paymentStatus: PaymentStatus.PENDING } });
+    const suffix = Date.now() + "-" + Math.random().toString(36).slice(2);
+    const attempt = await prisma.paymentAttempt.create({
+      data: {
+        orderId: order.id, provider: PaymentProvider.SSLCOMMERZ,
+        status: PaymentAttemptStatus.PENDING, amountMinor: order.totalMinor,
+        currency: CurrencyCode.BDT, merchantReference: "SZ-SSL-FAIL-" + suffix,
+        idempotencyKey: "ssl-terminal-failure-" + suffix,
+        expiresAt: new Date(Date.now() - 60_000),
+      },
+    });
+    attemptIds.push(attempt.id);
+
+    const originalFetch = global.fetch;
+    const originalEnv = {
+      mode: process.env.SSLCOMMERZ_MODE,
+      storeId: process.env.SSLCOMMERZ_STORE_ID,
+      password: process.env.SSLCOMMERZ_STORE_PASSWORD,
+    };
+    process.env.SSLCOMMERZ_MODE = "sandbox";
+    process.env.SSLCOMMERZ_STORE_ID = "sandbox-store";
+    process.env.SSLCOMMERZ_STORE_PASSWORD = "sandbox-password";
+    global.fetch = vi.fn(async () => new Response(JSON.stringify({
+      APIConnect: "DONE",
+      element: [{ tran_id: attempt.merchantReference, status: "FAILED" }],
+    }), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
+
+    try {
+      const result = await reconcileExpiredPaymentAttempts(new NextRequest("https://shop.example/api/payments/reconcile"));
+      expect(result.cancelled).toBe(1);
+      const savedAttempt = await prisma.paymentAttempt.findUnique({ where: { id: attempt.id } });
+      const savedOrder = await prisma.order.findUnique({ where: { id: order.id } });
+      expect(savedAttempt?.status).toBe(PaymentAttemptStatus.CANCELLED);
+      expect(savedOrder?.paymentStatus).toBe(PaymentStatus.FAILED);
+      expect(await prisma.paymentEvent.count({ where: { orderId: order.id } })).toBe(1);
+      expect(await prisma.auditLog.count({ where: { entityId: order.id, action: "payment.terminal_failure.reconciled" } })).toBe(1);
+    } finally {
+      global.fetch = originalFetch;
+      if (originalEnv.mode === undefined) delete process.env.SSLCOMMERZ_MODE; else process.env.SSLCOMMERZ_MODE = originalEnv.mode;
+      if (originalEnv.storeId === undefined) delete process.env.SSLCOMMERZ_STORE_ID; else process.env.SSLCOMMERZ_STORE_ID = originalEnv.storeId;
+      if (originalEnv.password === undefined) delete process.env.SSLCOMMERZ_STORE_PASSWORD; else process.env.SSLCOMMERZ_STORE_PASSWORD = originalEnv.password;
+    }
+  });
+
+  it("keeps an expired SSLCommerz reservation pending when the provider has no matching record", async () => {
+    const order = await createUnpaidOrder(CurrencyCode.BDT);
+    const suffix = Date.now() + "-" + Math.random().toString(36).slice(2);
+    const attempt = await prisma.paymentAttempt.create({
+      data: {
+        orderId: order.id, provider: PaymentProvider.SSLCOMMERZ,
+        status: PaymentAttemptStatus.PENDING, amountMinor: order.totalMinor,
+        currency: CurrencyCode.BDT, merchantReference: "SZ-SSL-MISSING-" + suffix,
+        idempotencyKey: "ssl-no-record-" + suffix,
+        expiresAt: new Date(Date.now() - 60_000),
+      },
+    });
+    attemptIds.push(attempt.id);
+
+    const originalFetch = global.fetch;
+    const originalEnv = {
+      mode: process.env.SSLCOMMERZ_MODE,
+      storeId: process.env.SSLCOMMERZ_STORE_ID,
+      password: process.env.SSLCOMMERZ_STORE_PASSWORD,
+    };
+    process.env.SSLCOMMERZ_MODE = "sandbox";
+    process.env.SSLCOMMERZ_STORE_ID = "sandbox-store";
+    process.env.SSLCOMMERZ_STORE_PASSWORD = "sandbox-password";
+    global.fetch = vi.fn(async () => new Response(JSON.stringify({
+      APIConnect: "DONE", element: [],
+    }), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
+
+    try {
+      const result = await reconcileExpiredPaymentAttempts(new NextRequest("https://shop.example/api/payments/reconcile"));
+      expect(result.pending).toBe(1);
+      const savedAttempt = await prisma.paymentAttempt.findUnique({ where: { id: attempt.id } });
+      expect(savedAttempt?.status).toBe(PaymentAttemptStatus.PENDING);
+      expect(await prisma.paymentEvent.count({ where: { orderId: order.id } })).toBe(0);
+    } finally {
+      global.fetch = originalFetch;
+      if (originalEnv.mode === undefined) delete process.env.SSLCOMMERZ_MODE; else process.env.SSLCOMMERZ_MODE = originalEnv.mode;
+      if (originalEnv.storeId === undefined) delete process.env.SSLCOMMERZ_STORE_ID; else process.env.SSLCOMMERZ_STORE_ID = originalEnv.storeId;
+      if (originalEnv.password === undefined) delete process.env.SSLCOMMERZ_STORE_PASSWORD; else process.env.SSLCOMMERZ_STORE_PASSWORD = originalEnv.password;
+    }
   });
 
   it("enforces the active-attempt invariant at the database level under concurrent inserts", async () => {
