@@ -1,0 +1,326 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  ADMIN
+  CATALOG_MANAGER
+  OPERATIONS
+  SUPPORT
+}
+
+enum ProductStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+enum InventoryPolicy {
+  TRACK_QUANTITY
+  CONTINUE_SELLING
+  PREORDER
+}
+
+enum CurrencyCode {
+  BDT
+  USD
+}
+
+enum OrderStatus {
+  PENDING
+  CONFIRMED
+  PROCESSING
+  SHIPPED
+  DELIVERED
+  CANCELLED
+}
+
+enum PaymentStatus {
+  UNPAID
+  PENDING
+  PAID
+  FAILED
+  REFUNDED
+}
+
+enum PaymentProvider {
+  SSLCOMMERZ
+  STRIPE
+}
+
+enum PaymentAttemptStatus {
+  CREATED
+  PENDING
+  SUCCEEDED
+  FAILED
+  CANCELLED
+  REFUNDED
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String
+  role         UserRole @default(SUPPORT)
+  passwordHash String?
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  sessions     AdminSession[]
+  auditLogs    AuditLog[]
+
+  @@index([role, isActive])
+}
+
+model AdminSession {
+  id          String   @id @default(cuid())
+  userId      String
+  tokenHash   String   @unique
+  expiresAt   DateTime
+  revokedAt   DateTime?
+  createdAt   DateTime @default(now())
+  lastSeenAt  DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@index([expiresAt, revokedAt])
+}
+
+model LoginRateLimit {
+  key             String   @id
+  windowStartedAt DateTime @map("window_started_at")
+  attempts        Int      @default(0)
+  blockedUntil    DateTime? @map("blocked_until")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  @@index([blockedUntil])
+  @@map("login_rate_limits")
+}
+
+model Product {
+  id              String          @id @default(cuid())
+  slug            String          @unique
+  name            String
+  description     String          @db.Text
+  category        String
+  status          ProductStatus   @default(DRAFT)
+  inventoryPolicy InventoryPolicy @default(TRACK_QUANTITY)
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  prices          ProductPrice[]
+  images          ProductImage[]
+  variants        ProductVariant[]
+  supplierOffers  SupplierOffer[]
+  inventory       InventoryRecord?
+  orderItems      OrderItem[]
+
+  @@index([status, category])
+  @@index([updatedAt])
+}
+
+model ProductPrice {
+  id        String       @id @default(cuid())
+  productId String
+  currency  CurrencyCode
+  amount    BigInt
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([productId, currency])
+  @@index([currency, amount])
+}
+
+model ProductImage {
+  id        String   @id @default(cuid())
+  productId String
+  url       String
+  altText   String
+  position  Int      @default(0)
+  createdAt DateTime @default(now())
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId, position])
+}
+
+model ProductVariant {
+  id        String   @id @default(cuid())
+  productId String
+  sku       String   @unique
+  name      String
+  attributes Json
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  product  Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  inventory InventoryRecord?
+
+  @@index([productId, isActive])
+}
+
+model InventoryRecord {
+  id             String   @id @default(cuid())
+  productId      String?  @unique
+  variantId      String?  @unique
+  quantityOnHand Int      @default(0)
+  quantityHeld   Int      @default(0)
+  updatedAt      DateTime @updatedAt
+
+  product Product?        @relation(fields: [productId], references: [id], onDelete: Cascade)
+  variant ProductVariant? @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  @@index([quantityOnHand, quantityHeld])
+}
+
+model Supplier {
+  id        String   @id @default(cuid())
+  name      String
+  contactEmail String?
+  website   String?
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  offers SupplierOffer[]
+
+  @@index([isActive, name])
+}
+
+model SupplierOffer {
+  id                  String       @id @default(cuid())
+  productId           String
+  supplierId          String
+  supplierSku         String
+  unitCostMinor       BigInt
+  currency            CurrencyCode
+  estimatedLeadTimeDays Int?
+  lastVerifiedAt      DateTime?
+  createdAt           DateTime     @default(now())
+  updatedAt           DateTime     @updatedAt
+
+  product  Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  supplier Supplier @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+
+  @@unique([supplierId, supplierSku])
+  @@index([productId, supplierId])
+}
+
+model Order {
+  id                 String        @id @default(cuid())
+  idempotencyKey     String        @unique
+  customerName       String
+  customerEmail      String
+  customerPhone      String
+  currency           CurrencyCode
+  status             OrderStatus   @default(PENDING)
+  paymentStatus      PaymentStatus @default(UNPAID)
+  subtotalMinor      BigInt
+  shippingMinor      BigInt       @default(0)
+  discountMinor      BigInt       @default(0)
+  totalMinor         BigInt
+  shippingAddress1   String
+  shippingAddress2   String?
+  shippingCity       String
+  shippingRegion     String?
+  shippingPostalCode String?
+  shippingCountry    String
+  customerNote       String?       @db.Text
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+
+  items OrderItem[]
+  paymentAttempts PaymentAttempt[]
+  paymentEvents PaymentEvent[]
+
+  @@index([status, createdAt])
+  @@index([paymentStatus, createdAt])
+  @@index([customerEmail, createdAt])
+}
+
+model OrderItem {
+  id               String   @id @default(cuid())
+  orderId          String
+  productId        String
+  productSlug      String
+  productName      String
+  variantSku       String?
+  quantity         Int
+  stockReserved    Boolean?
+  unitPriceMinor   BigInt
+  lineTotalMinor   BigInt
+  createdAt        DateTime @default(now())
+
+  order   Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@index([orderId])
+  @@index([productId, createdAt])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  action     String
+  entityType String
+  entityId   String?
+  metadata   Json?
+  ipAddress  String?
+  userAgent  String?
+  createdAt  DateTime @default(now())
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([actorId, createdAt])
+  @@index([entityType, entityId, createdAt])
+  @@index([action, createdAt])
+}
+
+model PaymentAttempt {
+  id                    String               @id @default(cuid())
+  orderId               String
+  provider              PaymentProvider
+  status                PaymentAttemptStatus @default(CREATED)
+  amountMinor           BigInt
+  currency              CurrencyCode
+  merchantReference     String               @unique
+  idempotencyKey        String               @unique
+  providerRedirectUrl   String?
+  providerSessionId     String?
+  providerTransactionId String?
+  expiresAt             DateTime?
+  createdAt             DateTime             @default(now())
+  updatedAt             DateTime             @updatedAt
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@unique([provider, providerTransactionId])
+  @@index([orderId, createdAt])
+  @@index([provider, status, createdAt])
+  @@index([status, expiresAt])
+}
+
+model PaymentEvent {
+  id              String          @id @default(cuid())
+  orderId         String
+  provider        PaymentProvider
+  providerEventId String
+  eventType       String
+  payloadSha256   String
+  processedAt     DateTime        @default(now())
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@unique([provider, providerEventId])
+  @@index([orderId, processedAt])
+}
