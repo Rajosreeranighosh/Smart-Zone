@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { readBoundedBody } from "@/app/lib/request-body";
 import { ProductStatus, UserRole } from "@prisma/client";
 import { requireAdminRole } from "@/app/lib/admin-auth";
 import { prisma } from "@/app/lib/prisma";
@@ -37,8 +38,10 @@ export async function POST(request: NextRequest) {
   const auth = await requireAdminRole(request, CATALOG_ROLES);
   if (auth.response) return auth.response;
 
+  const rawBody = await readBoundedBody(request, 64000);
+  if (rawBody === null) return NextResponse.json({ error: "Request body is too large." }, { status: 413 });
   let body: unknown;
-  try { body = await request.json(); } catch {
+  try { body = JSON.parse(rawBody); } catch {
     return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
   }
   if (!body || typeof body !== "object" || Array.isArray(body)) {
