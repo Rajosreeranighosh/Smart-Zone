@@ -139,6 +139,55 @@ async function settleSslCommerzSucceeded(request: NextRequest, candidate: {
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 }
 
+async function settleSslCommerzTerminalFailure(request: NextRequest, candidate: {
+  id: string; orderId: string; merchantReference: string; amountMinor: bigint; currency: CurrencyCode;
+}, statuses: string[]) {
+  const eventId = "ssl-terminal-" + createHash("sha256")
+    .update(candidate.merchantReference + ":" + [...statuses].sort().join(","))
+    .digest("hex");
+  const payloadSha256 = createHash("sha256").update(statuses.join(",")).digest("hex");
+  return prisma.$transaction(async (tx) => {
+    const existing = await tx.paymentEvent.findUnique({
+      where: { provider_providerEventId: { provider: PaymentProvider.SSLCOMMERZ, providerEventId: eventId } },
+      select: { id: true },
+    });
+    if (existing) return "duplicate" as const;
+    const attempt = await tx.paymentAttempt.findUnique({
+      where: { id: candidate.id }, include: { order: true },
+    });
+    if (!attempt || attempt.provider !== PaymentProvider.SSLCOMMERZ
+      || attempt.status !== PaymentAttemptStatus.PENDING
+      || !attempt.expiresAt || attempt.expiresAt > new Date()
+      || attempt.merchantReference !== candidate.merchantReference
+      || attempt.amountMinor !== candidate.amountMinor || attempt.currency !== CurrencyCode.BDT
+      || attempt.order.totalMinor !== candidate.amountMinor || attempt.order.currency !== CurrencyCode.BDT
+      || attempt.order.status === "CANCELLED"
+      || ![PaymentStatus.UNPAID, PaymentStatus.PENDING, PaymentStatus.FAILED].includes(attempt.order.paymentStatus)) {
+      return "stale" as const;
+    }
+    await tx.paymentEvent.create({ data: {
+      orderId: attempt.orderId, provider: PaymentProvider.SSLCOMMERZ,
+      providerEventId: eventId, eventType: "transaction.terminal_failure.reconciled", payloadSha256,
+    } });
+    const claimed = await tx.paymentAttempt.updateMany({
+      where: { id: attempt.id, status: PaymentAttemptStatus.PENDING },
+      data: { status: PaymentAttemptStatus.CANCELLED },
+    });
+    if (claimed.count !== 1) throw new Error("SSLCommerz attempt changed during terminal reconciliation.");
+    await tx.order.updateMany({
+      where: { id: attempt.orderId, status: { not: "CANCELLED" },
+        paymentStatus: { in: [PaymentStatus.UNPAID, PaymentStatus.PENDING, PaymentStatus.FAILED] } },
+      data: { paymentStatus: PaymentStatus.FAILED },
+    });
+    await writeAuditLog(request, {
+      action: "payment.terminal_failure.reconciled", entityType: "order", entityId: attempt.orderId,
+      metadata: { paymentAttemptId: attempt.id, provider: PaymentProvider.SSLCOMMERZ,
+        merchantReference: attempt.merchantReference, terminalStatuses: [...statuses].sort() },
+    }, tx);
+    return "cancelled" as const;
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+}
+
 async function reconcileSslCommerzAttempt(request: NextRequest, candidate: {
   id: string; orderId: string; merchantReference: string; amountMinor: bigint; currency: CurrencyCode;
 }) {
@@ -157,9 +206,15 @@ async function reconcileSslCommerzAttempt(request: NextRequest, candidate: {
   if (uniqueSuccessful.length === 0) {
     // Provider query states can be non-terminal or newly introduced. Never
     // infer failure from an unfamiliar status; leave matched transactions pending.
-    const hasOnlyTerminalFailures = matching.length > 0 && matching.every((item) =>
-      ["FAILED", "CANCELLED", "INVALID", "EXPIRED"].includes(String(item.status).trim().toUpperCase()));
-    return matching.length === 0 || hasOnlyTerminalFailures ? "not_paid" as const : "pending" as const;
+    const terminalStatuses = matching.map((item) => String(item.status).trim().toUpperCase());
+    const hasOnlyTerminalFailures = matching.length > 0 && terminalStatuses.every((status) =>
+      ["FAILED", "CANCELLED", "INVALID", "EXPIRED"].includes(status));
+    if (hasOnlyTerminalFailures) {
+      return settleSslCommerzTerminalFailure(request, candidate, terminalStatuses);
+    }
+    // No matching provider record is inconclusive after an ambiguous timeout.
+    // Keep the reservation active for manual/provider-side investigation.
+    return "pending" as const;
   }
   if (uniqueSuccessful.length !== 1) return "ambiguous" as const;
   const transaction = uniqueSuccessful[0];
@@ -343,8 +398,9 @@ export async function reconcileExpiredPaymentAttempts(request: NextRequest) {
     try {
       const result = await reconcileSslCommerzAttempt(request, candidate);
       if (result === "succeeded") counts.succeeded++;
+      else if (result === "cancelled") counts.cancelled++;
       else if (result === "pending") counts.pending++;
-      else if (result === "duplicate" || result === "stale" || result === "not_paid") counts.skipped++;
+      else if (result === "duplicate" || result === "stale") counts.skipped++;
       else counts.failed++;
     } catch {
       counts.failed++;
